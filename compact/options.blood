@@ -1,0 +1,132 @@
+namespace compact
+
+@derive(Copy)
+priv struct Options {
+    verb: Obj,
+    args: Obj,
+    flags: Obj,
+    env: Obj,
+    json: bool,
+}
+
+priv fn editing(v: Obj) -> bool needs { H } { H.matches(v, c"add|edit") }
+priv fn mutation(v: Obj) -> bool needs { H } { H.matches(v, c"add|edit|pause|resume|remove|import") }
+
+priv fn allowed(v: Obj, k: Obj) -> bool needs { H } {
+    if H.eq(k, c"--json") { return H.matches(v, c"list|show|next|history|status") }
+    if H.eq(k, c"--crontab") { return H.matches(v, c"import|check") }
+    if H.eq(k, c"--name") { return H.eq(v, c"edit") }
+    if H.eq(k, c"--tz") { return editing(v) || H.matches(v, c"next|check") }
+    if H.matches(k, c"--count|--from") { return H.eq(v, c"next") }
+    if H.eq(k, c"--limit") { return H.matches(v, c"history|logs") }
+    editing(v) && H.matches(k, c"--schedule|--command|--cwd|--env|--timeout|--retries|--paused|--clear-env")
+}
+
+priv fn parse(argv: Obj) -> Options needs { H } fails { Obj } {
+    let v = otherwise(H.at(argv, 1), H.s(c"help"))
+    if H.matches(v, c"-h|--help") { v = H.s(c"help") }
+    if H.matches(v, c"-V|--version") { v = H.s(c"version") }
+    if H.eq(v, c"ls") { v = H.s(c"list") }
+    if H.eq(v, c"rm") { v = H.s(c"remove") }
+    if H.eq(v, c"enable") { v = H.s(c"resume") }
+    if H.eq(v, c"disable") { v = H.s(c"pause") }
+    let a = H.arr()
+    let f = H.map()
+    let env = H.map()
+    let i: i64 = 2
+    while i < H.count(argv) {
+        let k = H.at(argv, i)
+        i += 1
+        if H.matches(k, c"-h|--help") { v = H.s(c"help"); break }
+        if H.eq(k, c"--") && editing(v) {
+            if H.length(H.at(argv, i)) == 0 || has(H.get(f, c"--command")) { fail H.s(c"Use -- PROGRAM ARG...") }
+            let words = H.arr()
+            for j in i..H.count(argv) {
+                H.add(words, fmt(c"'%@'", H.replace(H.at(argv, j), c"'", c"'\\''")))
+            }
+            H.put(f, c"--command", H.join(words, c" "))
+            break
+        }
+        if H.find(k, c"-") != 0 || (H.eq(k, c"-") && H.matches(v, c"check|import")) {
+            H.add(a, k)
+            continue
+        }
+        if !allowed(v, k) || has(H.lookup(f, k)) { fail fmt(c"Unknown or repeated option %@", k) }
+        if H.matches(k, c"--paused|--clear-env|--json|--crontab") { H.set(f, k, H.flag(true)); continue }
+        let value = H.at(argv, i)
+        if !has(value) { fail fmt(c"Missing value for %@", k) }
+        i += 1
+        if H.eq(k, c"--env") {
+            let sep = H.find(value, c"=")
+            if sep <= 0 || !env_key(H.slice(value, 0, sep)) { fail H.s(c"Use --env KEY=VALUE") }
+            H.set(env, H.slice(value, 0, sep), H.slice(value, sep + 1, -1))
+        } else { H.set(f, k, value) }
+    }
+    let n = H.count(a)
+    let ok = if H.eq(v, c"help") { true }
+        else if H.matches(v, c"version|list|export|start|stop|restart|serve|provider|status") { n == 0 }
+        else if H.eq(v, c"check") {
+            if enabled(f, c"--crontab") { n == 1 && !has(H.get(f, c"--tz")) }
+            else { n == 1 || (n == 0 && !has(H.get(f, c"--tz"))) }
+        }
+        else if H.matches(v, c"unit|history") { n <= 1 }
+        else if H.eq(v, c"edit") { n == 1 && (H.count(f) > 0 || H.count(env) > 0) }
+        else if H.eq(v, c"add") {
+            let count: i64 = 1
+            if !has(H.get(f, c"--schedule")) { count += 1 }
+            if !has(H.get(f, c"--command")) { count += 1 }
+            n == count
+        }
+        else if H.matches(v, c"logs|run|cancel|pause|resume|remove|next|show|import") { n == 1 }
+        else { fail fmt(c"Unknown command '%@'. Try 'period help'.", v) }
+    if !ok { fail fmt(c"Invalid arguments for '%@'. Try 'period help'.", v) }
+    Options { verb: v, args: a, flags: f, env, json: enabled(f, c"--json") }
+}
+
+priv fn job_lock(dir: Obj, name: Obj) -> Obj needs { H } {
+    H.path(dir, fmt(c"job-%@.lock", name))
+}
+
+priv fn change(dir: Obj, doc: Obj, o: Options) -> Obj needs { H } fails { Obj } {
+    let v = o.verb
+    let name = H.at(o.args, 0)
+    let f = o.flags
+    let a = jobs(doc)
+    let job = H.map()
+    let adding = H.eq(v, c"add")
+    if adding {
+        H.put(job, c"name", name)
+        H.put(job, c"cwd", H.dir(H.s(c".")))
+        let pos: i64 = 1
+        if !has(H.get(f, c"--schedule")) { H.put(f, c"--schedule", H.at(o.args, pos)); pos += 1 }
+        default_field(f, c"--command", H.at(o.args, pos))
+        H.add(a, job)
+    } else {
+        let i = position(doc, name)?
+        job = H.at(a, i)
+        if H.eq(v, c"remove") { H.remove(a, i); return fmt(c"Removed %@", name) }
+        if H.eq(v, c"pause") { H.put(job, c"paused", H.flag(true)); return fmt(c"Paused %@", name) }
+        if H.eq(v, c"resume") { H.put(job, c"paused", H.flag(false)); return fmt(c"Resumed %@", name) }
+        if has(H.get(f, c"--name")) {
+            if locked(job_lock(dir, name))? { fail H.s(c"Wait until the job finishes to rename it") }
+            H.put(job, c"name", H.get(f, c"--name"))
+        }
+    }
+    let keys = H.keys(f)
+    for i in 0..H.count(keys) {
+        let k = H.at(keys, i)
+        let value = H.lookup(f, k)
+        if H.eq(k, c"--clear-env") { H.put(job, c"env", H.map()); continue }
+        if H.eq(k, c"--schedule") { value = H.trim(value) }
+        if H.eq(k, c"--cwd") {
+            value = H.dir(value)
+            if !has(value) { fail H.s(c"Give --cwd a valid directory") }
+        }
+        if H.eq(k, c"--timeout") { value = H.num(if H.eq(value, c"0") { 0 } else { duration(value)? }) }
+        if H.eq(k, c"--retries") { value = H.num(number(value, 0, 10)?) }
+        H.set(job, H.slice(k, 2, -1), value)
+    }
+    default_field(job, c"env", H.map())
+    H.merge(H.get(job, c"env"), o.env)
+    if adding { fmt(c"Added %@", name) } else { fmt(c"Updated %@", named(job)) }
+}

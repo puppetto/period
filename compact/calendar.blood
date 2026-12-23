@@ -1,0 +1,131 @@
+namespace compact
+
+priv fn duration(text: Obj) -> i64 needs { H } fails { Obj } {
+    let n = H.length(text)
+    if n < 2 { fail H.s(c"Use a duration like 30s, 5m, 2h or 1d") }
+    let u = H.slice(text, n - 1, n)
+    let scale: i64 = if H.eq(u, c"s") { 1 } else if H.eq(u, c"m") { 60 }
+        else if H.eq(u, c"h") { 3600 } else if H.eq(u, c"d") { 86400 }
+        else { fail H.s(c"Unknown duration unit") }
+    number(H.slice(text, 0, n - 1), 1, 31536000 / scale)? * scale
+}
+
+priv fn atom(s: Obj, lo: i64, hi: i64) -> i64 needs { H } fails { Obj } {
+    if (hi == 12 || hi == 7) && H.matches(s, c"[a-z]{3}") {
+        let table = if hi == 12 { H.s(c"jan feb mar apr may jun jul aug sep oct nov dec") }
+            else { H.s(c"sun mon tue wed thu fri sat") }
+        let names = H.split(table, c" ")
+        for i in 0..H.count(names) { if H.same(s, H.at(names, i)) { return i + lo } }
+    }
+    number(s, lo, hi)?
+}
+
+// Lists, ranges and steps are reduced to a single bitset per field.
+priv fn field(text: Obj, lo: i64, hi: i64) -> i64 needs { H } fails { Obj } {
+    let values = H.split(text, c",")
+    let mask: i64 = 0
+    for i in 0..H.count(values) {
+        let item = H.split(H.at(values, i), c"/")
+        if H.count(item) > 2 { fail H.s(c"Invalid step") }
+        let step = if H.count(item) == 2 { number(H.at(item, 1), 1, 9223372036854775807)? } else { 1 }
+        let range = H.split(H.at(item, 0), c"-")
+        let star = H.eq(H.at(range, 0), c"*")
+        let start = if star { lo } else { atom(H.at(range, 0), lo, hi)? }
+        let end = if H.count(range) == 2 && !star { atom(H.at(range, 1), lo, hi)? }
+            else if H.count(range) != 1 { fail H.s(c"Invalid range") }
+            else if star || H.count(item) == 2 { hi } else { start }
+        if end < start { fail H.s(c"The range start must come first") }
+        let j = start
+        while j <= end {
+            mask = H.mask(mask, if hi == 7 && j == 7 { 0 } else { j })
+            if step > end - j { break }
+            j += step
+        }
+    }
+    mask
+}
+
+// Plans start with a zone and a period in seconds. 0 marks a startup job.
+// -1 marks a calendar job with five field masks followed by the day rule.
+priv fn plan(expr: Obj, tz: Obj) -> Obj needs { H } fails { Obj } {
+    let zone = H.zone(tz)
+    if !has(zone) { fail fmt(c"Unknown time zone '%@'", tz) }
+    let p = H.arr()
+    H.add(p, zone)
+    let s = H.trim(expr)
+    if H.eq(s, c"@reboot") { H.add(p, H.num(0)); return p }
+    if H.find(s, c"@every ") == 0 {
+        H.add(p, H.num(duration(H.trim(H.slice(s, 7, -1)))?))
+        return p
+    }
+    s = H.lower(s)
+    if H.size(s) > 1024 { fail H.s(c"Schedule exceeds 1024 bytes") }
+    if H.eq(s, c"@hourly") { s = H.s(c"0 * * * *") }
+    if H.eq(s, c"@midnight") || H.eq(s, c"@daily") { s = H.s(c"0 0 * * *") }
+    if H.eq(s, c"@weekly") { s = H.s(c"0 0 * * 0") }
+    if H.eq(s, c"@monthly") { s = H.s(c"0 0 1 * *") }
+    if H.eq(s, c"@yearly") || H.eq(s, c"@annually") { s = H.s(c"0 0 1 1 *") }
+    let parts = H.words(s)
+    if H.count(parts) != 5 { fail H.s(c"Expected five cron fields or a preset") }
+    H.add(p, H.num(-1))
+    H.add(p, H.num(field(H.at(parts, 0), 0, 59)?))
+    H.add(p, H.num(field(H.at(parts, 1), 0, 23)?))
+    let days = field(H.at(parts, 2), 1, 31)?
+    let months = field(H.at(parts, 3), 1, 12)?
+    let any_day = H.find(H.at(parts, 2), c"*") != 0 && H.find(H.at(parts, 4), c"*") != 0
+    if !any_day {
+        let possible = false
+        for m in 1i64..13i64 {
+            if !H.bit(months, m) { continue }
+            let last: i64 = if m == 2 { 29 } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+            for d in 1..last + 1 { if H.bit(days, d) { possible = true } }
+        }
+        if !possible { fail H.s(c"That date cannot occur in the selected months") }
+    }
+    H.add(p, H.num(days))
+    H.add(p, H.num(months))
+    H.add(p, H.num(field(H.at(parts, 4), 0, 7)?))
+    H.add(p, H.flag(any_day))
+    p
+}
+
+priv fn selected(p: Obj, i: i64, v: i64) -> bool needs { H } { H.bit(H.integer(H.at(p, i)), v) }
+
+// Evaluate on the UTC timeline. Both instants of a repeated local minute
+// match and a nonexistent local minute never appears.
+priv fn advance(p: Obj, t: i64) -> i64 needs { H } {
+    // The host packs month, day, weekday, hour and minute in bases 32, 8, 24, 60.
+    let date = H.parts(H.at(p, 0), t)
+    let hour = date / 60 % 24
+    let day = selected(p, 4, date / 11520 % 32)
+    let week = selected(p, 6, date / 1440 % 8)
+    let match_day = if H.yes(H.at(p, 7)) { day || week } else { day && week }
+    if !match_day || !selected(p, 5, date / 368640) {
+        if hour < 17 { return (18 - hour) * 3600 }
+        return 3600 - date % 60 * 60
+    }
+    if selected(p, 2, date % 60) && selected(p, 3, hour) { return 0 }
+    60
+}
+
+priv fn next_slot(p: Obj, after: i64) -> i64 needs { H } fails { Obj } {
+    let interval = H.integer(H.at(p, 1))
+    if interval == 0 { return 0 }
+    let width = if interval > 0 { interval } else { 60 }
+    let t = after - ((after % width + width) % width) + width
+    if interval > 0 && t <= 9223372036 { return t }
+    while interval < 0 && t <= 9223372036 && t < after + 9 * 366 * 86400 {
+        let delta = advance(p, t)
+        if delta == 0 { return t }
+        t += delta
+    }
+    fail H.s(c"No further occurrence")
+}
+
+priv fn due(p: Obj, previous: i64, now: i64, startup: bool) -> bool needs { H } {
+    let interval = H.integer(H.at(p, 1))
+    if interval == 0 { return startup }
+    let width = if interval > 0 { interval } else { 60 }
+    let slot = now - now % width
+    slot > previous && now - slot < 60 && (interval > 0 || advance(p, slot) == 0)
+}

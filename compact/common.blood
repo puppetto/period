@@ -1,0 +1,62 @@
+namespace compact
+
+priv fn none() -> Obj { Obj { raw: 0 } }
+priv fn has(o: Obj) -> bool { o.raw != 0 }
+priv fn otherwise(value: Obj, fallback: Obj) -> Obj { if has(value) { value } else { fallback } }
+priv fn out(value: Obj) needs { H } { H.write(value, 1, 1) }
+priv fn warn(value: Obj) needs { H } { H.write(value, 2, 1) }
+
+@inline
+priv fn fmt(f: std.ffi.CStr, x: Obj) -> Obj needs { H } { H.format(f, x, none(), none(), none()) }
+@inline
+priv fn pair(f: std.ffi.CStr, x: Obj, y: Obj) -> Obj needs { H } { H.format(f, x, y, none(), none()) }
+@inline
+priv fn val(o: Obj, k: std.ffi.CStr) -> i64 needs { H } { H.integer(H.get(o, k)) }
+@inline
+priv fn enabled(o: Obj, k: std.ffi.CStr) -> bool needs { H } { H.yes(H.get(o, k)) }
+@inline
+priv fn path(dir: Obj, file: std.ffi.CStr) -> Obj needs { H } { H.path(dir, H.s(file)) }
+@inline
+priv fn default_field(obj: Obj, key: std.ffi.CStr, v: Obj) needs { H } {
+    if !has(H.get(obj, key)) { H.put(obj, key, v) }
+}
+
+priv fn number(s: Obj, low: i64, high: i64) -> i64 needs { H } fails { Obj } {
+    let n = H.integer(s)
+    if n < low || n > high { fail pair(c"Expected an integer from %@ to %@", H.num(low), H.num(high)) }
+    n
+}
+// Mark I/O failures separately for exit 1.
+priv fn io(message: Obj) -> Obj needs { H } {
+    let fault = H.map()
+    H.put(fault, c"error", message)
+    fault
+}
+
+priv fn reason(e: Obj) -> Obj needs { H } {
+    if H.kind(e) == 1 { H.get(e, c"error") } else { e }
+}
+
+priv fn read_file(file: Obj, limit: i64) -> Obj needs { H } fails { Obj } {
+    let s = H.read(file, limit)
+    if !has(s) { fail io(fmt(c"Could not read UTF-8 input within the size limit at %@", file)) }
+    s
+}
+
+priv fn save(file: Obj, text: Obj, durable: bool) needs { H } fails { Obj } {
+    if !H.save(file, text, durable) { fail io(fmt(c"Could not save %@", file)) }
+}
+
+priv fn locked(file: Obj) -> bool needs { H } fails { Obj } {
+    let fd = H.lock(file, false)
+    if fd == -2 { fail io(fmt(c"Cannot lock %@", file)) }
+    H.unlock(fd)
+    fd == -1
+}
+
+priv fn lock(file: Obj, wait: bool) -> i64 needs { H } fails { Obj } {
+    let fd = H.lock(file, wait)
+    if fd == -1 { fail fmt(c"%@ is already running", file) }
+    if fd < 0 { fail io(fmt(c"Cannot lock %@", file)) }
+    fd
+}

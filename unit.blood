@@ -1,0 +1,67 @@
+namespace period
+
+priv fn xml_text(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+priv fn systemd_text(text: str) -> str {
+    text.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%")
+}
+
+// Emit only. Registering the service with the user's login manager is opt-in.
+priv fn service_unit(kind: str, exe: str, dir: str) -> str fails { Problem } {
+    for path in [exe.clone(), dir.clone()] {
+        for c in path.chars() {
+            if c < 32 { fail Problem { message: "Service paths cannot include control characters" } }
+        }
+    }
+    if kind == "launchd" {
+        let binary = xml_text(exe)
+        let home = xml_text(dir)
+        return """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>local.period</string>
+    <key>ProgramArguments</key>
+    <array><string>$binary</string><string>serve</string></array>
+    <key>EnvironmentVariables</key>
+    <dict><key>PERIOD_HOME</key><string>$home</string></dict>
+    <key>StandardErrorPath</key><string>$home/service.log</string>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict>
+</plist>
+"""
+    }
+    if kind == "systemd" {
+        let binary = systemd_text(exe)
+        let home = systemd_text(dir)
+        return """
+[Unit]
+Description=Period user scheduler
+
+[Service]
+Type=simple
+Environment="PERIOD_HOME=$home"
+ExecStart=:"$binary" serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"""
+    }
+    fail Problem { message: "Use 'period unit launchd' or 'period unit systemd'" }
+}
+
+test "service files quote paths with spaces and special characters" {
+    let plist = service_unit("launchd", "/bin/a&b", "/Users/April/cron <jobs>")?
+    assert plist.contains("/bin/a&amp;b")
+    assert plist.contains("cron &lt;jobs&gt;")
+    let unit = service_unit("systemd", "/app data/bin/period", "/tmp/100%")?
+    assert unit.contains("PERIOD_HOME=/tmp/100%%")
+    assert unit.contains("\"/app data/bin/period\" serve")
+    assert (try service_unit("systemd", "/bin/period", "/var\nBad=1")) is .Err
+}

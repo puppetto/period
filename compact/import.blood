@@ -1,0 +1,76 @@
+namespace compact
+
+priv fn crontab(text: Obj) -> Obj needs { H } fails { Obj } {
+    let doc = blank()
+    let env = H.map()
+    let zone = H.s(c"local")
+    let dir = H.arg_home()
+    let lines = H.split(text, c"\n")
+    let total: i64 = 0
+    for i in 0..H.count(lines) {
+        let row = H.trim(H.at(lines, i))
+        if H.length(row) == 0 || H.find(row, c"#") == 0 { continue }
+        let sep = H.find(row, c"=")
+        if sep > 0 && env_key(H.trim(H.slice(row, 0, sep))) {
+            let key = H.trim(H.slice(row, 0, sep))
+            let value = H.trim(H.slice(row, sep + 1, -1))
+            if H.matches(value, c"'.*'|\".*\"") { value = H.slice(value, 1, H.length(value) - 1) }
+            if H.eq(key, c"CRON_TZ") { zone = value; continue }
+            if H.eq(key, c"HOME") { dir = value }
+            if (H.eq(key, c"SHELL") && !H.eq(value, c"/bin/sh")) || (H.eq(key, c"MAILTO") && H.length(value) > 0)
+ || H.matches(key, c"RANDOM_DELAY|MLS_LEVEL") { fail fmt(c"Unsupported crontab variable %@", key) }
+            H.set(env, key, value)
+            continue
+        }
+        let parts = H.capture(row, c"^(@\\S+|(?:\\S+\\s+){4}\\S+)\\s+(.+)$")
+        let script = H.at(parts, 2)
+        let num = H.num(i + 1)
+        if !has(script) { fail fmt(c"Line %@ needs a schedule and command", num) }
+        let pieces = H.split(script, c"%")
+        for j in 1..H.count(pieces) {
+            let before = H.at(pieces, j - 1)
+            let pos = H.length(before)
+            while pos > 0 && H.eq(H.slice(before, pos - 1, pos), c"\\") { pos -= 1 }
+            if (H.length(before) - pos) % 2 == 0 { fail fmt(c"Line %@ uses cron input syntax", num) }
+        }
+        let job = H.map()
+        H.put(job, c"name", fmt(c"cron-%@", num))
+        H.put(job, c"schedule", H.at(parts, 1))
+        H.put(job, c"command", H.replace(script, c"\\%", c"%"))
+        H.put(job, c"cwd", dir)
+        H.put(job, c"tz", zone)
+        H.put(job, c"paused", H.flag(true))
+        H.put(job, c"env", H.clone(env))
+        total += H.size(H.json(job, false))
+        if total > LIMIT { fail H.s(c"Expanded crontab exceeds 4 MiB") }
+        H.add(jobs(doc), job)
+    }
+    doc
+}
+
+priv fn incoming(o: Options) -> Obj needs { H } fails { Obj } {
+    let file = H.at(o.args, 0)
+    let text = read_file(if H.eq(file, c"-") { none() } else { file }, LIMIT)?
+    let doc = if enabled(o.flags, c"--crontab") { crontab(text)? } else { H.decode(text) }
+    let _ = validate(doc)?
+    doc
+}
+
+priv fn unit(dir: Obj, raw: Obj) needs { H } fails { Obj } {
+    let kind = otherwise(raw, H.s(c"launchd"))
+    let exe = H.executable()
+    if !H.matches(dir, c"[^\\x00-\\x1f]+") || !H.matches(exe, c"[^\\x00-\\x1f]+") {
+        fail H.s(c"Invalid service paths")
+    }
+    if H.eq(kind, c"launchd") { out(H.unit(c"launchd", xml(exe), xml(dir))) }
+    else if H.eq(kind, c"systemd") { out(H.unit(c"systemd", escape(dir), escape(exe))) }
+    else { fail H.s(c"Use launchd or systemd") }
+}
+
+priv fn xml(s: Obj) -> Obj needs { H } {
+    H.replace(H.replace(H.replace(s, c"&", c"&amp;"), c"<", c"&lt;"), c">", c"&gt;")
+}
+
+priv fn escape(s: Obj) -> Obj needs { H } {
+    H.replace(H.replace(H.replace(s, c"\\", c"\\\\"), c"\"", c"\\\""), c"%", c"%%")
+}

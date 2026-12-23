@@ -1,0 +1,148 @@
+namespace period
+
+// The provider belongs to a Period home, so start, serve and login managers
+// all select the same store. Only the HTTP helper receives its credential.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Provider {
+    source: str = "local",
+    cache: str = "none",
+    url: str = "",
+    token: str = "",
+    refresh_seconds: u64 = 5,
+}
+
+priv struct Snapshot {
+    config: Config,
+    tag: str = "",
+    cache: str = "off",
+}
+
+priv fn provider(dir: str) -> Provider needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = "$dir/provider.json"
+    if !std.sys.Fs.exists(path)? { return Provider {} }
+    if (std.sys.Fs.stat(path)?.mode & 0x3f) != 0 {
+        fail Problem { message: "Protect provider credentials with chmod 600 $path" }
+    }
+    let text = read_text(path, 8192)?
+    let p = std.json.decode<Provider>(text) catch {
+        std.json.Bad { .. } => fail Problem { message: "Invalid provider settings in $path" }
+    }
+    if p.refresh_seconds < 1 || p.refresh_seconds > 3600 {
+        fail Problem { message: "Set refresh_seconds between 1 and 3600" }
+    }
+    if p.source == "local" && p.cache == "none" && p.url.is_empty() && p.token.is_empty() { return p }
+    if p.source != "durable" && p.source != "r2" {
+        fail Problem { message: "Select durable or r2 for the remote source" }
+    }
+    if p.cache != "none" && p.cache != "kv" && p.cache != "durable" && p.cache != "r2" {
+        fail Problem { message: "Select none, kv, durable or r2 for the cache" }
+    }
+    if p.url.starts_with("http://127.0.0.1:") {
+        let _ = number(p.url[17..], 1, 65535, "Local test port")?
+    } else {
+        if !p.url.starts_with("https://") || p.url.len() <= 8 {
+            fail Problem { message: "Use an HTTPS Worker URL" }
+        }
+        for i in 8..p.url.len() {
+            let c = p.url.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != ':' {
+                fail Problem { message: "Use an HTTPS Worker origin without a path or credentials" }
+            }
+        }
+    }
+    if p.token.is_empty() { fail Problem { message: "Set the Worker token in $path" } }
+    for i in 0..p.token.len() {
+        if p.token.byte(i) < 33 || p.token.byte(i) > 126 {
+            fail Problem { message: "Use a printable ASCII token without spaces" }
+        }
+    }
+    p
+}
+
+// Use the system HTTPS client only for remote stores. No credential in argv,
+// no shell, no redirects, no .curlrc and no command environment in the request.
+priv fn transfer(p: Provider, tag: str, data: str) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let writing = !data.is_empty()
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.env = .Some(["PERIOD_TOKEN=${p.token}"])
+    cmd.args = [
+        "-q", "--silent", "--globoff", "--max-time", "5", "--connect-timeout", "2",
+        "--max-filesize", "$MAX_CONFIG", "--variable", "%PERIOD_TOKEN",
+        "--expand-header", "Authorization: Bearer {{PERIOD_TOKEN}}",
+        "--write-out", "%{stderr}%{http_code}|%header{etag}|%header{x-period-cache}",
+        "--url", "${p.url}/v1/${p.source}/${p.cache}/jobs",
+    ]
+    if writing {
+        cmd.args.push("--request")
+        cmd.args.push("PUT")
+        cmd.args.push("--header")
+        cmd.args.push("If-Match: $tag")
+        cmd.args.push("--header")
+        cmd.args.push("Content-Type: application/json")
+        cmd.args.push("--data-binary")
+        cmd.args.push("@-")
+    } else if !tag.is_empty() {
+        cmd.args.push("--header")
+        cmd.args.push("If-None-Match: $tag")
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    if writing {
+        child.write_all(data) catch {
+            e => { child.abort(); fail e }
+        }
+    }
+    child.close_stdin()
+    move child
+}
+
+priv fn receive(move child: std.sys.IoChild, expected: str) -> std.sys.Output
+    needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let result = child.close()?
+    if result.status != std.sys.Exit.Code(0) {
+        fail Problem { message: "Cloud request failed (${result.status}). Check the endpoint and /usr/bin/curl 8.3+." }
+    }
+    let parts = result.stderr.split("|")
+    if parts.len() != 3 { fail Problem { message: "Invalid provider response" } }
+    let code = parts[0].clone()
+    if code == "409" || code == "412" {
+        fail Problem { message: "Jobs changed during the request. Review 'period list' and retry." }
+    }
+    if code != expected && !(code == "304" && expected == "200") {
+        fail Problem { message: "Storage provider returned HTTP $code" }
+    }
+    result
+}
+
+priv fn read_response(move child: std.sys.IoChild, previous: str) -> Option<Snapshot>
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let result = receive(move child, "200")?
+    let parts = result.stderr.split("|")
+    let tag = parts[1].clone()
+    if tag.len() < 3 || tag.len() > 66 || !tag.starts_with("\"") || !tag.ends_with("\"") ||
+        !valid_name(tag[1..tag.len() - 1]) {
+        fail Problem { message: "Missing or invalid provider revision" }
+    }
+    if parts[0] == "304" {
+        if tag != previous { fail Problem { message: "Inconsistent provider revision" } }
+        return .None
+    }
+    let config = decode_config(result.stdout, "cloud storage")?
+    .Some(Snapshot { config: move config, tag: move tag, cache: parts[2].clone() })
+}
+
+priv fn snapshot(dir: str, p: Provider) -> Snapshot
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    if p.source == "local" { return Snapshot { config: local_config(dir)? } }
+    let child = transfer(p, "", "")?
+    let .Some(snap) = read_response(move child, "")? else {
+        fail Problem { message: "Expected a complete schedule" }
+    }
+    snap
+}
+
+priv fn load_config(dir: str) -> Config needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let p = provider(dir)?
+    snapshot(dir, p)?.config
+}

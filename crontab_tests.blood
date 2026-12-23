@@ -1,0 +1,29 @@
+namespace period
+
+test "crontab import tracks scoped variables and keeps commands intact" {
+    provide { std.sys.SystemFs } {
+        let doc = "# work\nMODE='fast mode'\nCRON_TZ=UTC\n0 8 * * mon-fri\tdate +\\%F\nMODE=quiet\n@weekly echo  'a # b'\n"
+        let config = parse_crontab(doc, "/tmp")?
+        assert config.jobs.len() == 2
+        assert config.jobs[0].name == "cron-4"
+        assert config.jobs[0].env.get("MODE")? == "fast mode"
+        assert config.jobs[0].command == "date +%F"
+        assert config.jobs[0].paused
+        assert config.jobs[1].command == "echo  'a # b'"
+        assert config.jobs[1].env.get("MODE")? == "quiet"
+        assert config.jobs[1].tz == "UTC"
+        assert config.jobs[1].paused
+    }
+}
+
+test "unsupported cron input fails with the original line number" {
+    provide { std.sys.SystemFs } {
+        let bad = "# comment\n@daily echo ok\n* * * * * cat%stdin\n"
+        let result = try parse_crontab(bad, "/tmp")
+        let .Err(e) = result else { assert false; return }
+        assert e.message.contains("Line 3")
+        assert (try parse_crontab("SHELL=/bin/zsh\n@daily echo hello", "/tmp")) is .Err
+        assert (try parse_crontab("5 4 3 2 1", "/tmp")) is .Err
+        assert (try parse_crontab("@daily", "/tmp")) is .Err
+    }
+}

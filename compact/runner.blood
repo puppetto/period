@@ -1,0 +1,136 @@
+namespace compact
+
+priv fn cancel_path(dir: Obj, name: Obj, ticket: Obj) -> Obj needs { H } {
+    H.path(dir, pair(c"job-%@-%@.cancel", name, ticket))
+}
+
+priv fn cancel(dir: Obj, name: Obj) needs { H } fails { Obj } {
+    if !valid(name) { fail H.s(c"Invalid job name") }
+    let file = job_lock(dir, name)
+    if !locked(file)? { fail fmt(c"No active run for '%@'", name) }
+    let ticket = read_file(file, 64)?
+    if !H.matches(ticket, c"[0-9]+") { fail H.s(c"Run starting. Retry cancellation.") }
+    let marker = cancel_path(dir, name, ticket)
+    save(marker, H.s(c""), false)?
+    for _ in 0..100 {
+        H.sleep(50)
+        if !locked(file)? || !H.same(ticket, H.read(file, 64)) {
+            H.delete(marker)
+            out(fmt(c"Stopped %@", name))
+            return
+        }
+    }
+    fail H.s(c"Cancellation still pending")
+}
+
+priv fn record(dir: Obj, r: Obj) needs { H } fails { Obj } {
+    let fd = lock(path(dir, c"history.lock"), true)?
+    defer H.unlock(fd)
+    let rows = records(dir)?
+    while H.count(rows) >= 100 { H.remove(rows, 0) }
+    H.add(rows, r)
+    save(path(dir, c"history.json"), H.json(rows, false), false)?
+}
+
+priv fn attempt(dir: Obj, active: Obj, n: i64) needs { H } fails { Obj } {
+    let j = H.get(active, c"job")
+    let env = H.map()
+    H.put(env, c"PERIOD_JOB", named(j))
+    H.put(env, c"PWD", H.get(j, c"cwd"))
+    if !H.eq(H.get(j, c"tz"), c"local") { H.put(env, c"TZ", H.get(j, c"tz")) }
+    H.merge(env, H.get(j, c"env"))
+    let r = H.map()
+    H.put(r, c"name", named(j))
+    H.put(r, c"started", H.stamp(H.now(), none()))
+    H.put(r, c"trigger", H.get(active, c"trigger"))
+    H.put(r, c"attempt", H.num(n))
+    H.put(active, c"start", H.num(H.ticks()))
+    let child = H.launch(H.get(j, c"command"), H.get(j, c"cwd"), env)
+    if !has(child) {
+        H.put(r, c"duration_ms", H.num(0))
+        H.put(r, c"truncated", H.flag(false))
+        H.put(r, c"output", fmt(c"Cannot launch in %@", H.get(j, c"cwd")))
+        H.put(r, c"code", H.num(126))
+        H.put(r, c"status", H.s(c"failed"))
+        record(dir, r)?
+        fail io(H.get(r, c"output"))
+    }
+    H.put(active, c"child", child)
+    H.put(active, c"run", r)
+}
+
+priv fn launch(dir: Obj, j: Obj, trigger: Obj, queue: Obj) needs { H } fails { Obj } {
+    let name = named(j)
+    let fd = lock(job_lock(dir, name), false)?
+    let ticket = fmt(c"%@", H.num(H.now() * 1000000 + H.pid()))
+    if !H.ticket(fd, ticket) { H.unlock(fd); fail io(H.s(c"Cannot write run ticket")) }
+    let a = H.map()
+    H.put(a, c"lock", H.num(fd))
+    H.put(a, c"cancel", cancel_path(dir, name, ticket))
+    H.put(a, c"job", j)
+    H.put(a, c"trigger", trigger)
+    attempt(dir, a, 1) catch { e => { H.unlock(fd); fail e } }
+    H.add(queue, a)
+}
+
+// Return -1 while the same run (including retries) owns its lock.
+priv fn poll_one(dir: Obj, a: Obj, stop: bool) -> i64 needs { H } fails { Obj } {
+    let child = H.get(a, c"child")
+    let r = H.get(a, c"run")
+    let j = H.get(a, c"job")
+    let manual = H.eq(H.get(a, c"trigger"), c"manual")
+    let age = H.ticks() - val(a, c"start")
+    let timeout = val(j, c"timeout")
+    let code = if stop { -1 } else { H.poll(child, manual) }
+    let status = if code == 0 { H.s(c"ok") } else { H.s(c"failed") }
+    if code < 0 {
+        if stop || H.mode(H.get(a, c"cancel")) != -1 {
+            code = 130
+            status = H.s(c"cancelled")
+        } else if timeout > 0 && age >= timeout * 1000 {
+            code = 124
+            status = H.s(c"timeout")
+            if manual { warn(fmt(c"period  %@ timed out", named(j))) }
+        } else { return -1 }
+        H.kill(child)
+    }
+    H.put(r, c"duration_ms", H.num(age))
+    H.put(r, c"status", status)
+    H.put(r, c"code", H.num(code))
+    H.put(r, c"output", H.output(child))
+    H.put(r, c"truncated", H.flag(H.truncated(child)))
+    record(dir, r)?
+    let n = val(r, c"attempt")
+    if code != 0 && n <= val(j, c"retries") && !H.eq(status, c"cancelled") {
+        attempt(dir, a, n + 1)?
+        return -1
+    }
+    code
+}
+
+priv fn poll(dir: Obj, queue: Obj, stop: bool) -> u8 needs { H } {
+    let i = H.count(queue)
+    let exit: u8 = 0
+    while i > 0 {
+        i -= 1
+        let a = H.at(queue, i)
+        let result = poll_one(dir, a, stop) catch { e => { warn(reason(e)); 1i64 } }
+        if result < 0 { continue }
+        exit = result.to_u8()
+        H.unlock(val(a, c"lock"))
+        H.remove(queue, i)
+    }
+    exit
+}
+
+priv fn run(dir: Obj, job: Obj) -> u8 needs { H } fails { Obj } {
+    let queue = H.arr()
+    launch(dir, job, H.s(c"manual"), queue)?
+    loop {
+        H.sleep(10)
+        let pool = H.pool()
+        let result = poll(dir, queue, H.signal() != 0)
+        H.drain(pool)
+        if H.count(queue) == 0 { return result }
+    }
+}

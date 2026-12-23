@@ -1,0 +1,220 @@
+namespace period
+
+priv const HELP: str = """
+Period 0.2.0   Schedule commands as your user
+
+  period add hello '0 9 * * MON-FRI' 'echo Good morning'
+  period next hello
+  period start
+  period list
+
+Jobs
+  add NAME SCHEDULE COMMAND     Save a shell command in the current directory
+  edit NAME [options]           Change a schedule, command or setting
+  list | show NAME              Inspect jobs, next runs and last results
+  pause NAME | resume NAME      Suspend or resume scheduled runs
+  run NAME                      Run now, even if paused, and return the exit code
+  cancel NAME                   Stop a running command without pausing its schedule
+  remove NAME                   Delete a job and keep its history
+
+Timing
+  check [SCHEDULE]              Validate one expression or the jobs file
+  next NAME|SCHEDULE            Preview runs with --count N, --tz ZONE, --from RFC3339
+  Use five cron fields, @hourly, @daily, @weekly, @monthly, @yearly,
+  @reboot (service start) or @every 30s. Default time zone is local.
+
+Service and records
+  start | stop | restart        Control the background scheduler
+  serve | status                Run in the foreground or inspect the service
+  provider                      Check the job source and cache
+  unit [launchd|systemd]        Print a login service file for this binary
+  history [NAME] [--limit N]    Review recent attempts, newest first
+  logs NAME [--limit N]         Read merged output from the latest run(s)
+  export | import FILE          Back up jobs as JSON or merge new jobs
+  check --crontab FILE          Validate a user crontab. Use - for stdin.
+  import --crontab FILE         Import jobs paused for review
+
+Options for add and edit
+  --schedule EXPR  --command SCRIPT  --cwd DIR  --tz ZONE  --paused
+  --name NEW (rename on edit)
+  --env KEY=VALUE (repeatable)  --clear-env  --timeout 30s (0 disables)
+  --retries N (0–10)  -- PROGRAM ARG... (literal arguments instead of SCRIPT)
+
+Use --json with list, show, next, status and history.
+Set PERIOD_HOME to choose a private directory. The default is ~/.period.
+Add provider.json there to use Durable Objects or R2 for jobs.
+"""
+
+priv struct Options {
+    verb: str,
+    args: Vec<str> = [],
+    values: Map<str, str> = Map.new(),
+    env: Map<str, str> = Map.new(),
+    json: bool = false,
+}
+
+priv fn allowed(verb: str, flag: str) -> bool {
+    if flag == "--crontab" { return verb == "import" || verb == "check" }
+    if flag == "--name" { return verb == "edit" }
+    if flag == "--json" {
+        return verb == "list" || verb == "show" || verb == "next" || verb == "history" || verb == "status"
+    }
+    if flag == "--tz" { return verb == "add" || verb == "edit" || verb == "next" || verb == "check" }
+    if flag == "--count" || flag == "--from" { return verb == "next" }
+    if flag == "--limit" { return verb == "history" || verb == "logs" }
+    if verb != "add" && verb != "edit" { return false }
+    flag == "--schedule" || flag == "--command" || flag == "--cwd" || flag == "--env" ||
+        flag == "--timeout" || flag == "--retries" || flag == "--paused" || flag == "--clear-env"
+}
+
+priv fn parse_options(argv: Vec<str>) -> Options fails { Problem } {
+    if argv.is_empty() { return Options { verb: "help" } }
+    let verb = match argv[0] {
+        "--help" | "-h" => "help",
+        "--version" | "-V" => "version",
+        "ls" => "list",
+        "rm" => "remove",
+        "enable" => "resume",
+        "disable" => "pause",
+        _ => argv[0].clone(),
+    }
+    let opts = Options { verb: verb.clone() }
+    let i: u64 = 1
+    while i < argv.len() {
+        let key = argv[i].clone()
+        i += 1
+        if key == "-h" || key == "--help" { return Options { verb: "help" } }
+        if key == "--" && (verb == "add" || verb == "edit") {
+            if i == argv.len() || argv[i].is_empty() || opts.values.contains("--command") {
+                fail Problem { message: "Use -- followed by a program and its arguments" }
+            }
+            let words: Vec<str> = []
+            for j in i..argv.len() { words.push(std.os.shell_quote(argv[j])) }
+            opts.values.insert("--command", std.text.join(words, " "))
+            break
+        }
+        if !key.starts_with("-") || (key == "-" && (verb == "import" || verb == "check")) {
+            opts.args.push(move key)
+            continue
+        }
+        if !allowed(verb, key) { fail Problem { message: "Unknown option '$key' for '$verb'" } }
+        if opts.values.contains(key) { fail Problem { message: "Repeated option '$key'" } }
+        if key == "--paused" || key == "--clear-env" || key == "--json" || key == "--crontab" {
+            if key == "--json" { opts.json = true }
+            opts.values.insert(move key, "")
+            continue
+        }
+        if i == argv.len() { fail Problem { message: "Missing value for $key" } }
+        let value = argv[i].clone()
+        i += 1
+        if key == "--env" {
+            let sep = value.find("=") ?? 0
+            if sep == 0 || !environment_key(value[..sep]) {
+                fail Problem { message: "Use --env KEY=VALUE" }
+            }
+            opts.env.insert(value[..sep].clone(), value[sep + 1..].clone())
+        } else {
+            opts.values.insert(move key, move value)
+        }
+    }
+    let n = opts.args.len()
+    let valid = match verb {
+        "help" | "version" | "list" | "export" | "start" | "stop" | "status" | "restart" | "serve" | "provider" => n == 0,
+        "check" => if opts.values.contains("--crontab") {
+            n == 1 && !opts.values.contains("--tz")
+        } else { n == 1 || (n == 0 && !opts.values.contains("--tz")) },
+        "history" | "unit" => n <= 1,
+        "logs" | "run" | "cancel" | "pause" | "resume" | "remove" | "next" | "show" | "import" => n == 1,
+        "edit" => n == 1 && (!opts.values.is_empty() || !opts.env.is_empty()),
+        "add" => {
+            let pos: u64 = 1
+            if !opts.values.contains("--schedule") { pos += 1 }
+            if !opts.values.contains("--command") { pos += 1 }
+            n == pos
+        },
+        _ => fail Problem { message: "Unknown command '$verb'. Try 'period help'." },
+    }
+    if !valid {
+        let hint = match verb {
+            "add" => "period add NAME 'SCHEDULE' 'COMMAND'",
+            "edit" => "period edit NAME --schedule 'SCHEDULE' or --command 'COMMAND'",
+            "next" => "period next NAME or period next 'SCHEDULE'",
+            "import" => "period import FILE",
+            "check" | "history" => "period $verb [ARG]",
+            "remove" | "show" | "pause" | "resume" | "run" | "cancel" | "logs" => "period $verb NAME",
+            _ => "period $verb",
+        }
+        fail Problem { message: "Usage  $hint" }
+    }
+    opts
+}
+
+priv fn edit_job(mut job: Job, opts: Options) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if opts.values.lookup("--schedule") is .Some(expr) { job.schedule = expr.trim() }
+    if opts.values.lookup("--command") is .Some(script) { job.command = move script }
+    if opts.values.lookup("--cwd") is .Some(path) {
+        if path.is_empty() { fail Problem { message: "Give --cwd a directory" } }
+        let dir = std.sys.Fs.resolve(path)?
+        if !(std.sys.Fs.stat(dir)?.kind is .Dir) {
+            fail Problem { message: "'$path' is not a directory" }
+        }
+        job.cwd = move dir
+    }
+    if opts.values.lookup("--tz") is .Some(zone) { job.tz = move zone }
+    if opts.values.lookup("--timeout") is .Some(timeout) {
+        job.timeout = if timeout == "0" { 0 } else { parse_duration(timeout)? }
+    }
+    if opts.values.lookup("--retries") is .Some(count) {
+        job.retries = number(count, 0, 10, "Retries")?
+    }
+    if opts.values.contains("--paused") { job.paused = true }
+    if opts.values.contains("--clear-env") { job.env = Map.new() }
+    for key in opts.env.keys_view() { job.env.insert(key.clone(), opts.env.get(key) ?? "") }
+}
+
+priv fn change_jobs(dir: str, opts: Options) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let name = opts.args[0].clone()
+    let p = provider(dir)?
+    let snap = snapshot(dir, p)?
+    let result = apply_change(mut snap.config, name, opts, dir)?
+    save_config(dir, p, snap)?
+    result
+}
+
+priv fn apply_change(mut config: Config, name: str, opts: Options, dir: str) -> str
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let result = match opts.verb {
+        "add" => {
+            let job = Job { name: name.clone(), command: "", schedule: "", cwd: std.sys.Fs.resolve(".")? }
+            let pos: u64 = 1
+            if !opts.values.contains("--schedule") {
+                job.schedule = opts.args[pos].trim()
+                pos += 1
+            }
+            if !opts.values.contains("--command") { job.command = opts.args[pos].clone() }
+            edit_job(mut job, opts)?
+            config.jobs.push(move job)
+            "Added $name"
+        },
+        _ => {
+            let i = job_index(config, name)?
+            match opts.verb {
+                "edit" => {
+                    if opts.values.lookup("--name") is .Some(new_name) {
+                        if running("$dir/job-$name.lock")? {
+                            fail Problem { message: "Wait for $name to finish before renaming it" }
+                        }
+                        config.jobs[i].name = move new_name
+                    }
+                    edit_job(mut config.jobs[i], opts)?
+                    "Updated ${config.jobs[i].name}"
+                },
+                "pause" => { config.jobs[i].paused = true; "Paused $name" },
+                "resume" => { config.jobs[i].paused = false; "Resumed $name" },
+                "remove" => { let _ = config.jobs.try_remove(i); "Removed $name" },
+                _ => fail Problem { message: "Unknown operation" },
+            }
+        },
+    }
+    result
+}

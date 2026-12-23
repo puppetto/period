@@ -1,0 +1,57 @@
+namespace compact
+
+priv fn dispatch(o: Options) -> u8 needs { H } fails { Obj } {
+    let v = o.verb
+    let arg = H.at(o.args, 0)
+    if H.eq(v, c"help") { H.help(); return 0 }
+    if H.eq(v, c"version") { out(H.s(c"Period 0.2.0")); return 0 }
+    let incoming_doc = if H.eq(v, c"import") || enabled(o.flags, c"--crontab") { incoming(o)? } else { none() }
+    if has(incoming_doc) && H.eq(v, c"check") {
+        out(fmt(c"Valid  %@ job(s)", H.num(H.count(jobs(incoming_doc)))))
+        return 0
+    }
+    if has(arg) && (H.eq(v, c"check") || (H.eq(v, c"next") && !valid(arg))) { preview(o, none())?; return 0 }
+    let dir = H.home()
+    if !has(dir) { fail H.s(c"Choose a private directory for PERIOD_HOME") }
+    if H.eq(v, c"unit") { unit(dir, arg)?; return 0 }
+    if H.matches(v, c"history|logs") { history(dir, o)?; return 0 }
+    if H.eq(v, c"cancel") { cancel(dir, arg)?; return 0 }
+    if H.eq(v, c"serve") { serve(dir)?; return 0 }
+    if H.matches(v, c"start|stop|restart") { control(dir, v)?; return 0 }
+    let fd = if mutation(v) { lock(path(dir, c"jobs.lock"), true)? } else { -1 }
+    defer H.unlock(fd)
+    let p = provider(dir)?
+    let doc = load(dir, p)?
+    let plans = validate(doc)?
+    if H.eq(v, c"import") {
+        let a = jobs(incoming_doc)
+        for i in 0..H.count(a) { H.add(jobs(doc), H.at(a, i)) }
+        commit(dir, p, doc)?
+        if enabled(o.flags, c"--crontab") { out(fmt(c"Imported %@ paused job(s). Review with 'period list'.", H.num(H.count(a)))) }
+        else { out(fmt(c"Imported %@ job(s)", H.num(H.count(a)))) }
+    } else if mutation(v) {
+        let message = change(dir, doc, o)?
+        commit(dir, p, doc)?
+        out(message)
+        if H.matches(v, c"add|resume") && !running(dir)? { warn(H.s(c"Scheduling is stopped. Run 'period start' when ready.")) }
+    } else if H.eq(v, c"provider") {
+        out(H.format(c"Source  %@\nCache   %@ (%@)\nJobs    %@", H.get(p, c"source"), H.get(p, c"cache"), otherwise(H.get(p, c"result"), H.s(c"off")), H.num(H.count(plans))))
+    } else if H.eq(v, c"check") { out(fmt(c"Valid  %@ job(s)", H.num(H.count(plans)))) }
+    else if H.eq(v, c"status") { status(dir, doc, o.json)? }
+    else if H.eq(v, c"next") { preview(o, doc)? }
+    else if H.matches(v, c"show|list") { listing(dir, o, doc, plans)? }
+    else if H.eq(v, c"run") { return run(dir, H.at(jobs(doc), position(doc, arg)?))? }
+    else { out(H.json(doc, true)) }
+    0
+}
+pub fn main() -> u8 {
+    provide { H } {
+        let pool = H.pool()
+        let code = try {
+            let opts = parse(H.init())?
+            dispatch(opts)?
+        } catch { e => { warn(fmt(c"period  %@", reason(e))); if H.kind(e) == 1 { 1u8 } else { 2u8 } } }
+        H.drain(pool)
+        code
+    }
+}

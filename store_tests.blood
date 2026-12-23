@@ -1,0 +1,24 @@
+namespace period
+
+test "settings round trip and invalid documents are rejected" {
+    provide { std.sys.Host } {
+        let job = Job { name: "hello-1", schedule: "@hourly", command: "echo '雪'", cwd: "/tmp" }
+        let settings = Config { jobs: [job.clone()] }
+        let decoded = decode_config(pretty_config(settings), "test")?
+        assert decoded.jobs[0].command == job.command
+        assert (try decode_config("{}", "test")) is .Err
+        assert (try decode_config("{\"version\":2,\"jobs\":[]}", "test")) is .Err
+        assert (try decode_config("{\"jobs\":[],\"extra\":1}", "test")) is .Err
+        assert (try validate_config(Config { jobs: [job.clone(), job.clone()] })) is .Err
+    }
+}
+
+test "names cannot traverse directories or inject assignments" {
+    assert valid_name("nightly.2026_12-01")
+    assert !valid_name("../other")
+    assert !valid_name("foo/bar")
+    assert !valid_name("a\nb")
+    assert environment_key("_X2")
+    assert !environment_key("2BAD")
+    assert !environment_key("A=B")
+}

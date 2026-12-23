@@ -1,0 +1,110 @@
+namespace period
+
+priv struct Problem { message: str }
+
+@derive(Copy)
+priv enum Plan {
+    Calendar(schedule.CronSchedule),
+    Interval(i64),
+    Startup,
+}
+
+priv const SECOND: i64 = 1_000_000_000
+priv const MINUTE: i64 = 60_000_000_000
+
+priv fn number(value: str, min: u64, max: u64, label: str) -> u64 fails { Problem } {
+    let n = std.num.parse_u64(value) ?? std.u64.MAX
+    if n < min || n > max {
+        fail Problem { message: "$label must be an integer from $min to $max" }
+    }
+    n
+}
+
+priv fn parse_duration(value: str) -> u64 fails { Problem } {
+    let unit = if value.ends_with("s") { 1u64 }
+        else if value.ends_with("m") { 60u64 }
+        else if value.ends_with("h") { 3600u64 }
+        else if value.ends_with("d") { 86400u64 }
+        else { fail Problem { message: "Expected a duration like 30s, 5m, 2h or 1d" } }
+    number(value[..value.len() - 1], 1, 31_536_000 / unit, "Duration")? * unit
+}
+
+priv fn parse_plan(expr: str) -> Plan fails { Problem } {
+    let text = expr.trim()
+    if text == "@reboot" { return .Startup }
+    if text.starts_with("@every ") {
+        return .Interval(parse_duration(text[7..].trim())?.to_i64() * SECOND)
+    }
+    let cron = schedule.CronSchedule.parse(text) catch {
+        schedule.CronError { kind, field, at } => {
+            let hint = match kind {
+                .ImpossibleDate => "That date cannot occur in the selected months.",
+                .InvalidStep => "Use a positive step, for example */5.",
+                .ReversedRange => "The start of a range must come first.",
+                .EmptyItem => "A comma needs a value on both sides.",
+                .TooLong => "A schedule can contain at most 1024 bytes.",
+                _ => match field {
+                    .Expression => "Use five cron fields, @daily or @every 5m.",
+                    .Minute => "Use minutes from 0 to 59.",
+                    .Hour => "Use hours from 0 to 23.",
+                    .DayOfMonth => "Use days from 1 to 31.",
+                    .Month => "Use 1–12 or JAN–DEC for months.",
+                    .DayOfWeek => "Use 0–7 or SUN–SAT for weekdays.",
+                },
+            }
+            fail Problem { message: "Invalid schedule at byte ${at + 1}. $hint" }
+        }
+    }
+    .Calendar(cron)
+}
+
+priv fn load_zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { Problem } {
+    if name == "UTC" { return time.TimeZone.utc() }
+    if !time.is_valid_zone_name(name) {
+        fail Problem { message: "Invalid time zone '$name'" }
+    }
+    let path = if name == "local" { "/etc/localtime" } else { "/usr/share/zoneinfo/$name" }
+    let data = std.sys.Fs.read_regular_bounded(path, time.MAX_TZIF_BYTES) catch {
+        e => fail Problem { message: "Cannot load time zone '$name' ($e)" }
+    }
+    time.TimeZone.parse(data.view_of()) catch {
+        time.TzError { .. } => fail Problem { message: "Invalid time zone file for '$name'" }
+    }
+}
+
+priv fn next_time(plan: Plan, zone: time.TimeZone, after: i64) -> Option<i64> {
+    match plan {
+        .Startup => .None,
+        .Interval(ns) => {
+            let delta = ns - std.i64.rem_floor(after, ns)
+            if after > std.i64.MAX - delta { return .None }
+            .Some(after + delta)
+        },
+        .Calendar(cron) => cron.next_after_with_offset(
+            after, { t => zone.offset_at_timestamp(std.time.Timestamp { ns: t }).offset_secs }, .Skip, .Both
+        ),
+    }
+}
+
+// Only launch at a newly crossed boundary. An old slot is never replayed after sleep.
+priv fn due_slot(plan: Plan, zone: time.TimeZone, previous: i64, now: i64, startup: bool) -> Option<i64> {
+    if plan is .Startup { return if startup { .Some(now) } else { .None } }
+    let width = if plan is .Interval(ns) { ns } else { MINUTE }
+    let slot = now - std.i64.rem_floor(now, width)
+    if slot <= previous || now - slot >= MINUTE { return .None }
+    if plan is .Calendar(cron) {
+        let offset = zone.offset_at_timestamp(std.time.Timestamp { ns: slot }).offset_secs
+        if !cron.matches_at_offset(slot, offset.to_i64()) { return .None }
+    }
+    .Some(slot)
+}
+
+priv fn describe_time(ns: i64, zone: time.TimeZone) -> str {
+    let stamp = std.time.Timestamp { ns }
+    let date = std.time.format_civil(zone.date_time_at(stamp), "%a %F %T")
+    "$date ${zone.offset_at_timestamp(stamp).abbrev}"
+}
+
+priv fn utc(ns: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns })
+}

@@ -1,0 +1,9 @@
+{
+  "name": "period-store",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-01-01",
+  "durable_objects": { "bindings": [{ "name": "OBJECTS", "class_name": "PeriodStore" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PeriodStore"] }]
+  // Bind an existing R2 bucket as BUCKET and Workers KV namespace as CACHE
+  // when selecting those providers. Never put PERIOD_TOKEN in this file.
+}

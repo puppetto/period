@@ -1,0 +1,149 @@
+namespace compact
+
+priv const LIMIT: i64 = 4194304
+
+priv fn valid(name: Obj) -> bool needs { H } {
+    H.kind(name) == 3 && H.matches(name, c"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+}
+
+priv fn env_key(k: Obj) -> bool needs { H } { H.matches(k, c"[A-Za-z_][A-Za-z_0-9]*") }
+
+@inline
+priv fn schema(m: Obj, fields: std.ffi.CStr) needs { H } fails { Obj } {
+    if H.kind(m) != 1 { fail H.s(c"Expected a JSON object") }
+    let keys = H.keys(m)
+    for i in 0..H.count(keys) {
+        if !H.matches(H.at(keys, i), fields) { fail fmt(c"Unknown field %@", H.at(keys, i)) }
+    }
+}
+
+priv fn blank() -> Obj needs { H } {
+    let doc = H.map()
+    H.put(doc, c"version", H.num(1))
+    H.put(doc, c"jobs", H.arr())
+    doc
+}
+
+priv fn jobs(doc: Obj) -> Obj needs { H } { H.get(doc, c"jobs") }
+priv fn named(job: Obj) -> Obj needs { H } { H.get(job, c"name") }
+priv fn paused(job: Obj) -> bool needs { H } { enabled(job, c"paused") }
+priv fn position(doc: Obj, name: Obj) -> i64 needs { H } fails { Obj } {
+    let a = jobs(doc)
+    for i in 0..H.count(a) { if H.same(named(H.at(a, i)), name) { return i } }
+    fail fmt(c"No job named '%@'. Try 'period list'.", name)
+}
+
+priv fn validate(doc: Obj) -> Obj needs { H } fails { Obj } {
+    schema(doc, c"version|jobs")?
+    default_field(doc, c"version", H.num(1))
+    if H.kind(H.get(doc, c"version")) != 4 || val(doc, c"version") != 1 || H.kind(jobs(doc)) != 2 {
+        fail H.s(c"Expected version 1 and a jobs array")
+    }
+    let seen = H.map()
+    let plans = H.arr()
+    let a = jobs(doc)
+    for i in 0..H.count(a) {
+        let job = H.at(a, i)
+        schema(job, c"name|schedule|command|cwd|tz|paused|timeout|retries|env")?
+        let name = named(job)
+        if !valid(name) { fail H.s(c"Choose a short job name starting with a letter or digit") }
+        if has(H.lookup(seen, H.lower(name))) { fail fmt(c"Job '%@' already exists", name) }
+        H.set(seen, H.lower(name), name)
+        default_field(job, c"tz", H.s(c"local"))
+        default_field(job, c"paused", H.flag(false))
+        default_field(job, c"timeout", H.num(0))
+        default_field(job, c"retries", H.num(0))
+        default_field(job, c"env", H.map())
+        let env = H.get(job, c"env")
+        let script = H.get(job, c"command")
+        let cwd = H.get(job, c"cwd")
+        let expr = H.get(job, c"schedule")
+        let tz = H.get(job, c"tz")
+        if H.kind(script) != 3 || H.length(H.trim(script)) == 0 || H.kind(cwd) != 3 || H.find(cwd, c"/") != 0 ||
+            H.kind(expr) != 3 || H.kind(tz) != 3 || H.kind(H.get(job, c"paused")) != 5 || H.kind(env) != 1 ||
+            H.kind(H.get(job, c"timeout")) != 4 || val(job, c"timeout") < 0 || val(job, c"timeout") > 31536000 ||
+            H.kind(H.get(job, c"retries")) != 4 || val(job, c"retries") < 0 || val(job, c"retries") > 10 {
+            fail fmt(c"Invalid settings for job '%@'", name)
+        }
+        let keys = H.keys(env)
+        for k in 0..H.count(keys) {
+            let key = H.at(keys, k)
+            if !env_key(key) || H.kind(H.lookup(env, key)) != 3 { fail fmt(c"Invalid environment for %@", name) }
+        }
+        H.add(plans, plan(expr, tz)?)
+    }
+    plans
+}
+
+// The provider file belongs to this home. Only the schedule document is shared.
+priv fn provider(dir: Obj) -> Obj needs { H } fails { Obj } {
+    let file = path(dir, c"provider.json")
+    let mode = H.mode(file)
+    let p = H.map()
+    if mode != -1 {
+        if mode < 0 || (mode & 63) != 0 { fail fmt(c"Protect credentials with chmod 600 %@", file) }
+        p = H.decode(read_file(file, 8192)?)
+        schema(p, c"source|cache|url|token|refresh_seconds")?
+    }
+    default_field(p, c"source", H.s(c"local"))
+    default_field(p, c"cache", H.s(c"none"))
+    default_field(p, c"refresh_seconds", H.num(5))
+    if H.kind(H.get(p, c"refresh_seconds")) != 4 || val(p, c"refresh_seconds") < 1 || val(p, c"refresh_seconds") > 3600 {
+        fail H.s(c"Set refresh_seconds between 1 and 3600")
+    }
+    let source = H.get(p, c"source")
+    let cache = H.get(p, c"cache")
+    let url = H.get(p, c"url")
+    let token = H.get(p, c"token")
+    if H.eq(source, c"local") && H.eq(cache, c"none") && (!has(url) || H.eq(url, c"")) && (!has(token) || H.eq(token, c"")) {
+        H.put(p, c"url", none())
+        return p
+    }
+    if H.kind(source) != 3 || !H.matches(source, c"durable|r2") { fail H.s(c"Select durable or r2 for the remote source") }
+    if H.kind(cache) != 3 || !H.matches(cache, c"none|kv|durable|r2") { fail H.s(c"Select none, kv, durable or r2 for the cache") }
+    if H.kind(url) != 3 || (!H.matches(url, c"https://[a-zA-Z0-9.:-]+") && !H.matches(url, c"http://127[.]0[.]0[.]1:[0-9]{1,5}")) {
+        fail H.s(c"Use an HTTPS Worker origin without a path or credentials")
+    }
+    if H.find(url, c"http://") == 0 {
+        let _ = number(H.slice(url, 17, -1), 1, 65535)?
+    }
+    if H.kind(token) != 3 || !H.matches(token, c"[!-~]+") { fail H.s(c"Set a valid Worker token") }
+    H.put(p, c"url", H.format(c"%@/v1/%@/%@/jobs", url, source, cache, none()))
+    p
+}
+
+priv fn remote(p: Obj) -> bool needs { H } { has(H.get(p, c"url")) }
+priv fn transfer(p: Obj, tag: Obj, body: Obj) -> Obj needs { H } {
+    H.http(H.get(p, c"url"), H.get(p, c"token"), tag, body)
+}
+
+priv fn http_ok(r: Obj, expected: i64) needs { H } fails { Obj } {
+    let code = val(r, c"status")
+    if code == 409 || code == 412 { fail H.s(c"Jobs changed. Review 'period list' and retry.") }
+    if code != expected { fail fmt(c"Storage provider returned HTTP %@", H.num(code)) }
+}
+
+priv fn accept(p: Obj, r: Obj) -> Obj needs { H } fails { Obj } {
+    http_ok(r, 200)?
+    let tag = H.get(r, c"tag")
+    if !H.matches(tag, c"\"(empty|[0-9a-f]{32,64})\"") { fail H.s(c"Invalid source revision") }
+    H.put(p, c"tag", tag)
+    H.put(p, c"result", H.get(r, c"cache"))
+    H.decode(H.get(r, c"text"))
+}
+
+priv fn load(dir: Obj, p: Obj) -> Obj needs { H } fails { Obj } {
+    if remote(p) { return accept(p, H.response(transfer(p, none(), none()), true))? }
+    let file = path(dir, c"jobs.json")
+    if H.mode(file) == -1 { return blank() }
+    H.decode(read_file(file, LIMIT)?)
+}
+
+priv fn commit(dir: Obj, p: Obj, doc: Obj) needs { H } fails { Obj } {
+    let _ = validate(doc)?
+    let text = H.json(doc, true)
+    if H.size(text) >= LIMIT { fail H.s(c"Jobs exceed 4 MiB") }
+    if remote(p) {
+        http_ok(H.response(transfer(p, H.get(p, c"tag"), text), true), 204)?
+    } else { save(path(dir, c"jobs.json"), fmt(c"%@\n", text), true)? }
+}

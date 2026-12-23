@@ -1,0 +1,14 @@
+.blood/
+.wrangler/
+.dev.vars*
+provider.json
+/period
+/period-portable
+.DS_Store
+node_modules/
+site/dist/
+site/.vite/
+*.blend1
+.cloudflare/
+.env*
+.gitnexus/

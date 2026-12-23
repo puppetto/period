@@ -1,0 +1,154 @@
+namespace period
+
+priv fn line(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+priv fn print_next(dir: str, opts: Options) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let expr = opts.args[0].clone()
+    let tz = "local"
+    if opts.verb == "next" && valid_name(expr) {
+        let config = load_config(dir)?
+        let i = job_index(config, expr)?
+        expr = config.jobs[i].schedule.clone()
+        tz = config.jobs[i].tz.clone()
+    }
+    let zone = load_zone(opts.values.get("--tz") ?? tz.clone())?
+    let plan = parse_plan(expr)?
+    if opts.verb == "check" {
+        line("Valid  $expr")?
+        return
+    }
+    let count = number(opts.values.get("--count") ?? "5", 1, 1000, "Count")?
+    let cursor = std.sys.Clock.wall().ns
+    if opts.values.lookup("--from") is .Some(text) {
+        let stamp = std.time.parse_rfc3339(text) catch {
+            std.Malformed { .. } => fail Problem { message: "Use an RFC3339 time such as 2026-01-01T00:00:00Z" }
+        }
+        cursor = stamp.ns
+    }
+    let times: Vec<str> = []
+    if plan is .Startup {
+        if !opts.json { line("At service startup")? }
+    } else {
+        for _ in 0..count {
+            let .Some(ns) = next_time(plan, zone, cursor) else {
+                fail Problem { message: "No further occurrence in the supported date range" }
+            }
+            cursor = ns
+            if opts.json { times.push(utc(ns)) } else { line(describe_time(ns, zone))? }
+        }
+    }
+    if opts.json { line(std.json.encode(times))? }
+}
+
+@derive(std.Json)
+priv struct Summary {
+    name: str,
+    schedule: str,
+    tz: str,
+    paused: bool,
+    running: bool,
+    next: Option<str>,
+    last: Option<str>,
+}
+
+priv fn padded(value: str, width: u64) -> str {
+    let out = value.clone()
+    let columns = if value == "—" { 1u64 } else { value.len() }
+    while columns < width { out.push(" "); columns += 1 }
+    out
+}
+
+priv fn list_jobs(dir: str, config: Config, opts: Options)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let rows = read_history(dir)?
+    let now = std.sys.Clock.wall().ns
+    let summaries: Vec<Summary> = []
+    let names: u64 = 4
+    let schedules: u64 = 8
+    let one = opts.verb == "show"
+    if one { let _ = job_index(config, opts.args[0])? }
+    for job in config.jobs {
+        names = std.num.max(names, job.name.len())
+        schedules = std.num.max(schedules, job.schedule.len())
+    }
+    if !one && !opts.json {
+        if config.jobs.is_empty() {
+            line("No jobs yet. Try  period add hello '@daily' 'echo hello'")?
+            return
+        }
+        let header = padded("NAME", names)
+        let label = padded("SCHEDULE", schedules)
+        line("$header  STATE    $label  LAST       NEXT")?
+    }
+    for job in config.jobs {
+        if one && job.name != opts.args[0] { continue }
+        let zone = load_zone(job.tz)?
+        let plan = parse_plan(job.schedule)?
+        let ns: Option<i64> = if job.paused { .None } else { next_time(plan, zone, now) }
+        let next = if ns is .Some(t) { describe_time(t, zone) }
+            else if job.paused { "—" } else { "service startup" }
+        let last: Option<str> = .None
+        for row in rows {
+            if row.name == job.name { last = .Some(row.status.clone()) }
+        }
+        let busy = running("$dir/job-${job.name}.lock")?
+        let state = if busy { "running" } else if job.paused { "paused" } else { "ready" }
+        let result = last.clone() ?? "—"
+        if one && opts.json {
+            line(std.json.encode(job))?
+        } else if opts.json {
+            let summary = Summary {
+                name: job.name.clone(), schedule: job.schedule.clone(), tz: job.tz.clone(),
+                paused: job.paused, running: busy, last: move last,
+                next: if ns is .Some(t) { .Some(utc(t)) } else { .None },
+            }
+            summaries.push(move summary)
+        } else if one {
+            let timeout = if job.timeout == 0 { "off" } else { "${job.timeout}s" }
+            line("${job.name}  ·  $state\nSchedule   ${job.schedule}  (${job.tz})\nNext       $next\nLast       $result")?
+            line("Command    ${job.command}\nDirectory  ${job.cwd}\nTimeout    $timeout\nRetries    ${job.retries}")?
+            for key in job.env.keys_view() { line("Variable   $key")? }
+        } else {
+            let a = padded(job.name, names)
+            let b = padded(state, 7)
+            let c = padded(job.schedule, schedules)
+            let d = padded(result, 9)
+            line("$a  $b  $c  $d  $next")?
+        }
+    }
+    if !one && opts.json { line(std.json.encode(summaries))? }
+}
+
+priv fn print_output(run: Run) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(run.output)?
+    if run.truncated { std.sys.Stdio.eprintln("period  Output truncated at 16 KiB") }
+}
+
+priv fn show_history(dir: str, opts: Options) needs { std.sys.Fs, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let logs = opts.verb == "logs"
+    let fallback = if logs { "1" } else { "10" }
+    let limit = number(opts.values.get("--limit") ?? fallback.clone(), 1, KEEP_RUNS, "Limit")?
+    let rows = read_history(dir)?
+    rows.reverse()
+    let selected: Vec<Run> = []
+    for run in rows {
+        if !opts.args.is_empty() && opts.args[0] != run.name { continue }
+        selected.push(run.clone())
+        if selected.len() == limit { break }
+    }
+    if opts.json { line(std.json.encode(selected))?; return }
+    if selected.is_empty() { line("No runs yet.")?; return }
+    for run in selected {
+        if !logs || limit > 1 {
+            line("${run.started}  ${run.name}  ${run.status} (${run.code})  ${run.duration_ms}ms  ${run.trigger} #${run.attempt}")?
+        }
+        if logs {
+            print_output(run)?
+            if limit > 1 && !run.output.ends_with("\n") { line("")? }
+        }
+    }
+}

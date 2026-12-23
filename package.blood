@@ -1,0 +1,10 @@
+Package {
+    name: "period"
+    version: "0.2.0"
+    toolchain: "0.0.19"
+    entry: "period.main"
+    deps: [
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,158 @@
+namespace compact
+
+priv fn ticket(dir: Obj) -> Obj needs { H } fails { Obj } {
+    read_file(path(dir, c"service.json"), 4096)?
+}
+
+priv fn running(dir: Obj) -> bool needs { H } fails { Obj } {
+    locked(path(dir, c"service.lock"))?
+}
+
+priv fn status(dir: Obj, doc: Obj, json: bool) needs { H } fails { Obj } {
+    let live = running(dir)?
+    let session = if live { H.decode(ticket(dir)?) } else { H.map() }
+    if H.kind(session) != 1 { fail H.s(c"Invalid service metadata") }
+    let n: i64 = 0
+    let a = jobs(doc)
+    for i in 0..H.count(a) { if !paused(H.at(a, i)) { n += 1 } }
+    H.put(session, c"running", H.flag(live))
+    H.put(session, c"home", dir)
+    H.put(session, c"jobs", H.num(H.count(a)))
+    H.put(session, c"enabled", H.num(n))
+    default_field(session, c"pid", H.null_value())
+    default_field(session, c"started", H.null_value())
+    if json { out(H.json(session, false)); return }
+    let state = if live { pair(c"Running  ·  pid %@  ·  since %@", H.get(session, c"pid"), H.get(session, c"started")) }
+        else { H.s(c"Stopped") }
+    out(H.format(c"%@\nJobs  %@ enabled of %@\nHome  %@", state, H.num(n), H.num(H.count(a)), dir))
+}
+
+priv fn control(dir: Obj, v: Obj) needs { H } fails { Obj } {
+    let fd = lock(path(dir, c"control.lock"), true)?
+    defer H.unlock(fd)
+    if !H.eq(v, c"start") {
+        if running(dir)? {
+            let file = path(dir, c"stop")
+            save(file, ticket(dir)?, false)?
+            for _ in 0..100 {
+                H.sleep(50)
+                if !running(dir)? { break }
+            }
+            if running(dir)? { fail H.s(c"Period did not stop") }
+            H.delete(file)
+            out(H.s(c"Stopped Period"))
+        } else { out(H.s(c"Already stopped")) }
+    }
+    if H.eq(v, c"stop") { return }
+    if running(dir)? { out(H.s(c"Already running")); return }
+    let _ = validate(load(dir, provider(dir)?)?)?
+    let pid = H.daemon(path(dir, c"service.log"))
+    if pid < 0 { fail io(H.s(c"Could not start Period")) }
+    for _ in 0..150 {
+        H.sleep(50)
+        if running(dir)? {
+            let info = H.decode(H.read(path(dir, c"service.json"), 4096))
+            if H.kind(info) == 1 && val(info, c"pid") == pid { out(fmt(c"Started Period  ·  pid %@", H.num(pid))); return }
+        }
+    }
+    fail H.s(c"Service did not become ready. See service.log")
+}
+
+priv fn schedule(dir: Obj, state: Obj, queue: Obj, previous: i64, now: i64, startup: bool) needs { H } {
+    let plans = H.get(state, c"plans")
+    let a = H.get(state, c"jobs")
+    for i in 0..H.count(a) {
+        let j = H.at(a, i)
+        let p = H.at(plans, i)
+        if paused(j) || !due(p, previous, now, startup) { continue }
+        let trigger = if H.integer(H.at(p, 1)) == 0 { H.s(c"startup") } else { H.s(c"scheduled") }
+        launch(dir, j, trigger, queue) catch { e => warn(reason(e)) }
+    }
+}
+
+priv fn replace_jobs(state: Obj, doc: Obj) needs { H } fails { Obj } {
+    let plans = validate(doc)?
+    H.put(state, c"jobs", jobs(doc))
+    H.put(state, c"plans", plans)
+}
+
+priv fn refresh(dir: Obj, p: Obj, state: Obj, force: bool) needs { H } fails { Obj } {
+    if !remote(p) {
+        let rev = H.revision(path(dir, c"jobs.json"))
+        if !force && H.same(rev, H.get(state, c"rev")) { return }
+        H.put(state, c"rev", rev)
+        replace_jobs(state, load(dir, p)?)?
+        return
+    }
+    let now = H.ticks()
+    if force {
+        H.reset_http(H.get(state, c"pending"))
+        H.put(state, c"pending", none())
+        H.put(p, c"tag", none())
+    }
+    let pending = H.get(state, c"pending")
+    if !has(pending) {
+        if !force && now < val(state, c"refresh") { return }
+        pending = transfer(p, H.get(p, c"tag"), none())
+        H.put(state, c"pending", pending)
+    }
+    let result = H.response(pending, false)
+    if !has(result) { return }
+    H.put(state, c"pending", none())
+    H.put(state, c"refresh", H.num(now + val(p, c"refresh_seconds") * 1000))
+    if val(result, c"status") == 304 && H.same(H.get(result, c"tag"), H.get(p, c"tag")) { return }
+    replace_jobs(state, accept(p, result)?)?
+}
+
+priv fn serve(dir: Obj) needs { H } fails { Obj } {
+    let fd = lock(path(dir, c"service.lock"), false)?
+    defer H.unlock(fd)
+    let state = H.map()
+    let p = provider(dir)?
+    let interval = val(p, c"refresh_seconds") * 1000
+    H.put(state, c"rev", H.revision(path(dir, c"jobs.json")))
+    replace_jobs(state, load(dir, p)?)?
+    H.put(state, c"refresh", H.num(H.ticks() + interval))
+    let session = H.map()
+    H.put(session, c"pid", H.num(H.pid()))
+    H.put(session, c"started", H.stamp(H.now(), none()))
+    let key = H.json(session, false)
+    let file = path(dir, c"service.json")
+    let stop = path(dir, c"stop")
+    save(file, key, false)?
+    let queue = H.arr()
+    let previous = H.now() / 1000
+    warn(fmt(c"%@  Period running", H.get(session, c"started")))
+    schedule(dir, state, queue, previous, previous, true)
+    let check: i64 = 0
+    loop {
+        H.sleep(if H.count(queue) == 0 && !has(H.get(state, c"pending")) { 250 } else { 10 })
+        let sig = H.signal()
+        if sig != 0 && sig != 1 { break }
+        let pool = H.pool()
+        let now = H.now() / 1000
+        let clock = H.ticks()
+        let inspect = clock >= check || now > previous || sig == 1
+        if inspect {
+            check = clock + 250
+            if H.same(key, H.read(stop, 4096)) { H.drain(pool); break }
+        }
+        if inspect || has(H.get(state, c"pending")) {
+            refresh(dir, p, state, sig == 1) catch {
+                e => {
+                    if has(H.get(state, c"jobs")) { warn(fmt(c"Scheduling suspended. %@", reason(e))) }
+                    H.put(state, c"jobs", none())
+                    H.put(state, c"plans", none())
+                    H.put(p, c"tag", none())
+                }
+            }
+        }
+        let _ = poll(dir, queue, false)
+        if now > previous { schedule(dir, state, queue, previous, now, false); previous = now }
+        H.drain(pool)
+    }
+    H.reset_http(H.get(state, c"pending"))
+    let _ = poll(dir, queue, true)
+    H.delete(file)
+    warn(fmt(c"%@  Period stopped", H.stamp(H.now(), none())))
+}

@@ -1,0 +1,92 @@
+namespace period
+
+priv fn dispatch(opts: Options) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals }
+    fails { Problem, std.sys.IoError } {
+    if opts.verb == "help" { line(HELP)?; return 0 }
+    if opts.verb == "version" { line("Period 0.2.0")?; return 0 }
+    if opts.verb == "import" || opts.values.contains("--crontab") {
+        let incoming = import_source(opts)?
+        let count = incoming.jobs.len()
+        if opts.verb == "check" {
+            line("Valid  $count job(s)")?
+        } else {
+            let dir = data_home()?
+            merge_jobs(dir, incoming)?
+            if opts.values.contains("--crontab") {
+                line("Imported $count paused job(s). Review with 'period list', then 'period resume NAME'.")?
+            } else {
+                line("Imported $count job(s)")?
+            }
+        }
+        return 0
+    }
+    if !opts.args.is_empty() && (opts.verb == "check" || (opts.verb == "next" && !valid_name(opts.args[0]))) {
+        print_next("", opts)?
+        return 0
+    }
+
+    let dir = data_home()?
+    match opts.verb {
+        "add" | "edit" | "pause" | "resume" | "remove" => {
+            let result = std.sys.Fs.with_lock("$dir/jobs.lock", .Exclusive) {
+                change_jobs(dir, opts)?
+            }?
+            line(result)?
+            if (opts.verb == "add" || opts.verb == "resume") && !running("$dir/service.lock")? {
+                std.sys.Stdio.eprintln("Scheduling is stopped. Run 'period start' when ready.")
+            }
+        },
+        "list" | "show" => list_jobs(dir, load_config(dir)?, opts)?,
+        "cancel" => {
+            cancel_job(dir, opts.args[0])?
+            line("Stopped ${opts.args[0]}")?
+        },
+        "next" => print_next(dir, opts)?,
+        "check" => {
+            let config = load_config(dir)?
+            line("Valid  ${config.jobs.len()} job(s)")?
+        },
+        "provider" => {
+            let p = provider(dir)?
+            let snap = snapshot(dir, p)?
+            line("Source  ${p.source}\nCache   ${p.cache} (${snap.cache})\nJobs    ${snap.config.jobs.len()}")?
+        },
+        "run" => {
+            let config = load_config(dir)?
+            let i = job_index(config, opts.args[0])?
+            return run_now(dir, config.jobs[i])?
+        },
+        "history" | "logs" => show_history(dir, opts)?,
+        "export" => line(pretty_config(load_config(dir)?))?,
+        "serve" => serve(dir)?,
+        "unit" => {
+            let kind = if !opts.args.is_empty() { opts.args[0].clone() }
+                else if std.os.target() is .MacOs { "launchd" } else { "systemd" }
+            let exe = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+            line(service_unit(kind, exe, dir)?)?
+        },
+        "status" => service_status(dir, opts.json)?,
+        "start" | "stop" | "restart" => {
+            std.sys.Fs.with_lock("$dir/control.lock", .Exclusive) {
+                if opts.verb != "start" { stop_service(dir)? }
+                if opts.verb != "stop" { start_service(dir)? }
+            }?
+        },
+        _ => fail Problem { message: "Try 'period help'." },
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        std.sys.Process.ignore_sigpipe()
+        try {
+            let opts = parse_options(std.os.args())?
+            dispatch(opts)?
+        } catch {
+            Problem { message } => { std.sys.Stdio.eprintln("period  $message"); 2u8 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("period  $path  $kind"); 1u8 },
+        }
+    }
+}

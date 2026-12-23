@@ -1,0 +1,140 @@
+namespace compact
+
+priv fn preview(o: Options, doc: Obj) needs { H } fails { Obj } {
+    let expr = H.at(o.args, 0)
+    let tz = H.s(c"local")
+    if has(doc) {
+        let job = H.at(jobs(doc), position(doc, expr)?)
+        expr = H.get(job, c"schedule")
+        tz = H.get(job, c"tz")
+    }
+    let p = plan(expr, otherwise(H.get(o.flags, c"--tz"), tz))?
+    if H.eq(o.verb, c"check") { out(fmt(c"Valid  %@", expr)); return }
+    let count = number(otherwise(H.get(o.flags, c"--count"), H.num(5)), 1, 1000)?
+    let from = H.get(o.flags, c"--from")
+    let time = H.now()
+    if has(from) {
+        time = H.parse_time(from)
+        if time < -9223372036855 || time > 9223372036854 { fail H.s(c"Use an RFC3339 timestamp") }
+    }
+    let cursor = time / 1000
+    if time % 1000 < 0 { cursor -= 1 }
+    let a = H.arr()
+    if H.integer(H.at(p, 1)) == 0 {
+        if !o.json { out(H.s(c"At service startup")) }
+    } else {
+        for _ in 0..count {
+            cursor = next_slot(p, cursor)?
+            if o.json { H.add(a, H.stamp(cursor * 1000, none())) }
+            else { out(H.stamp(cursor * 1000, H.at(p, 0))) }
+        }
+    }
+    if o.json { out(H.json(a, false)) }
+}
+
+priv fn records(dir: Obj) -> Obj needs { H } fails { Obj } {
+    let file = path(dir, c"history.json")
+    if H.mode(file) == -1 { return H.arr() }
+    let a = H.decode(read_file(file, 16777216)?)
+    if H.kind(a) != 2 { fail H.s(c"Invalid history") }
+    for i in 0..H.count(a) {
+        let r = H.at(a, i)
+        if H.kind(r) != 1 || !valid(named(r)) || H.kind(H.get(r, c"status")) != 3 ||
+            H.kind(H.get(r, c"trigger")) != 3 || H.kind(H.get(r, c"started")) != 3 ||
+            H.kind(H.get(r, c"duration_ms")) != 4 || H.kind(H.get(r, c"attempt")) != 4 ||
+            H.kind(H.get(r, c"code")) != 4 || H.kind(H.get(r, c"truncated")) != 5 ||
+            !H.string_value(H.get(r, c"output")) { fail H.s(c"Invalid run record") }
+    }
+    a
+}
+
+priv fn history(dir: Obj, o: Options) needs { H } fails { Obj } {
+    let logs = H.eq(o.verb, c"logs")
+    let limit = number(otherwise(H.get(o.flags, c"--limit"), H.num(if logs { 1 } else { 10 })), 1, 100)?
+    let name = H.at(o.args, 0)
+    let a = records(dir)?
+    let result = H.arr()
+    let i = H.count(a)
+    while i > 0 && H.count(result) < limit {
+        i -= 1
+        let r = H.at(a, i)
+        if has(name) && !H.same(name, named(r)) { continue }
+        H.add(result, r)
+        if o.json { continue }
+        if !logs || limit > 1 {
+            let summary = H.format(c"%@  %@  %@ (%@)", H.get(r, c"started"), named(r), H.get(r, c"status"), H.get(r, c"code"))
+            out(H.format(c"%@  %@ms  %@ #%@", summary, H.get(r, c"duration_ms"), H.get(r, c"trigger"), H.get(r, c"attempt")))
+        }
+        if logs {
+            let data = H.get(r, c"output")
+            H.write(data, 1, 0)
+            if limit > 1 && !H.eq(H.slice(data, H.length(data) - 1, -1), c"\n") { out(H.s(c"")) }
+            if enabled(r, c"truncated") { warn(H.s(c"period  Output truncated at 16 KiB")) }
+        }
+    }
+    if o.json { out(H.json(result, false)) }
+    else if H.count(result) == 0 { out(H.s(c"No runs yet.")) }
+}
+
+priv fn listing(dir: Obj, o: Options, doc: Obj, plans: Obj) needs { H } fails { Obj } {
+    let a = jobs(doc)
+    let one = H.eq(o.verb, c"show")
+    let target = if one { position(doc, H.at(o.args, 0))? } else { -1 }
+    let rows = records(dir)?
+    let result = H.arr()
+    let width: i64 = 8
+    let col: i64 = 10
+    for i in 0..H.count(a) {
+        let job = H.at(a, i)
+        if H.length(named(job)) > width { width = H.length(named(job)) }
+        let n = H.length(H.get(job, c"schedule"))
+        if n > col { col = n }
+    }
+    if !one && !o.json {
+        if H.count(a) == 0 { out(H.s(c"No jobs. Try period add hello @daily 'echo hello'")); return }
+        out(pair(c"%@  STATE    %@  LAST       NEXT", H.pad(H.s(c"NAME"), width), H.pad(H.s(c"SCHEDULE"), col)))
+    }
+    for i in 0..H.count(a) {
+        if one && i != target { continue }
+        let j = H.at(a, i)
+        if one && o.json { out(H.json(j, false)); return }
+        let name = named(j)
+        let p = H.at(plans, i)
+        let busy = locked(job_lock(dir, name))?
+        let state = if busy { H.s(c"running") } else if paused(j) { H.s(c"paused") } else { H.s(c"ready") }
+        let last = none()
+        for r in 0..H.count(rows) {
+            let row = H.at(rows, r)
+            if H.same(name, named(row)) { last = H.get(row, c"status") }
+        }
+        let calendar = !paused(j) && H.integer(H.at(p, 1)) != 0
+        let t = if calendar { next_slot(p, H.now() / 1000)? * 1000 } else { 0 }
+        let expr = H.get(j, c"schedule")
+        if o.json {
+            let entry = H.map()
+            H.put(entry, c"name", name)
+            H.put(entry, c"schedule", expr)
+            H.put(entry, c"tz", H.get(j, c"tz"))
+            H.put(entry, c"paused", H.flag(paused(j)))
+            H.put(entry, c"running", H.flag(busy))
+            H.put(entry, c"next", if calendar { H.stamp(t, none()) } else { H.null_value() })
+            H.put(entry, c"last", otherwise(last, H.null_value()))
+            H.add(result, entry)
+            continue
+        }
+        let next = if calendar { H.stamp(t, H.at(p, 0)) } else if paused(j) { H.s(c"—") } else { H.s(c"service startup") }
+        last = otherwise(last, H.s(c"—"))
+        if one {
+            out(H.format(c"%@  ·  %@\nSchedule   %@  (%@)", name, state, expr, H.get(j, c"tz")))
+            out(H.format(c"Next       %@\nLast       %@\nCommand    %@\nDirectory  %@", next, last, H.get(j, c"command"), H.get(j, c"cwd")))
+            let timeout = if val(j, c"timeout") == 0 { H.s(c"off") } else { fmt(c"%@s", H.get(j, c"timeout")) }
+            out(pair(c"Timeout    %@\nRetries    %@", timeout, H.get(j, c"retries")))
+            let keys = H.keys(H.get(j, c"env"))
+            for k in 0..H.count(keys) { out(fmt(c"Variable   %@", H.at(keys, k))) }
+        } else {
+            let title = pair(c"%@  %@", H.pad(name, width), H.pad(state, 7))
+            out(H.format(c"%@  %@  %@  %@", title, H.pad(expr, col), H.pad(last, 9), next))
+        }
+    }
+    if !one && o.json { out(H.json(result, false)) }
+}

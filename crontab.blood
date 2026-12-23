@@ -1,0 +1,100 @@
+namespace period
+
+// A user crontab has no names. Use original line numbers so diagnostics, review
+// and a second import can all refer to the same job. Never alter the system table.
+priv fn cron_script(script: str, row: u64) -> str fails { Problem } {
+    let out = ""
+    let start: u64 = 0
+    let escaped = false
+    for i in 0..script.len() {
+        let c = script.byte(i)
+        if c == '%' {
+            if !escaped {
+                fail Problem { message: "Line $row uses cron's % input syntax. Move the input to a script first." }
+            }
+            out.push(script[start..i - 1])
+            start = i
+        }
+        escaped = c == '\\' && !escaped
+    }
+    out.push(script[start..])
+    out
+}
+
+priv fn parse_crontab(text: str, home: str) -> Config needs { std.sys.Fs } fails { Problem } {
+    let env = Map.new<str, str>()
+    let zone = "local"
+    let cwd = home.clone()
+    let jobs: Vec<Job> = []
+    let row: u64 = 0
+    let size: u64 = 0
+    for raw in text.lines() {
+        row += 1
+        let s = raw.trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        let eq = s.find("=") ?? 0
+        if eq > 0 && environment_key(s[..eq].trim()) {
+            let key = s[..eq].trim()
+            let value = s[eq + 1..].trim()
+            if value.len() >= 2 && (value.byte(0) == '"' || value.byte(0) == '\'') &&
+                value.byte(value.len() - 1) == value.byte(0) {
+                value = value[1..value.len() - 1].clone()
+            }
+            if key == "CRON_TZ" { zone = move value; continue }
+            if key == "HOME" { cwd = value.clone() }
+            if (key == "SHELL" && value != "/bin/sh") || (key == "MAILTO" && !value.is_empty()) ||
+                key == "RANDOM_DELAY" || key == "MLS_LEVEL" {
+                fail Problem { message: "Line $row uses unsupported $key. Remove it or use a shell script." }
+            }
+            env.insert(move key, move value)
+            continue
+        }
+        let fields: u64 = if s.starts_with("@") { 1 } else { 5 }
+        let pos: u64 = 0
+        for _ in 0..fields {
+            while pos < s.len() && !std.text.is_ascii_space(s.byte(pos)) { pos += 1 }
+            while pos < s.len() && std.text.is_ascii_space(s.byte(pos)) { pos += 1 }
+        }
+        if pos >= s.len() { fail Problem { message: "Line $row needs a schedule and a command" } }
+        let job = Job {
+            name: "cron-$row", schedule: s[..pos].trim(), command: cron_script(s[pos..], row)?,
+            cwd: cwd.clone(), tz: zone.clone(), paused: true, env: env.clone(),
+        }
+        validate_job(job) catch {
+            Problem { message } => fail Problem { message: "Line $row. $message" }
+        }
+        // Repeating a large, shared environment can expand a small source file.
+        size += std.json.encode(job).len()
+        if size > MAX_CONFIG { fail Problem { message: "Expanded crontab exceeds 4 MiB at line $row" } }
+        jobs.push(move job)
+    }
+    Config { jobs: move jobs }
+}
+
+priv fn import_source(opts: Options) -> Config
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = opts.args[0].clone()
+    let text = if path == "-" {
+        let bytes = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut bytes)? > 0 {
+            if bytes.len() > MAX_CONFIG { fail Problem { message: "Input exceeds 4 MiB" } }
+        }
+        bytes.to_str() catch { std.Malformed { .. } => fail Problem { message: "Expected UTF-8 input" } }
+    } else {
+        read_text(path, MAX_CONFIG)?
+    }
+    if opts.values.contains("--crontab") {
+        let home = std.sys.Env.var("HOME") ?? std.sys.Fs.resolve(".")?
+        return parse_crontab(text, home)?
+    }
+    decode_config(text, path)?
+}
+
+priv fn merge_jobs(dir: str, incoming: Config) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.with_lock("$dir/jobs.lock", .Exclusive) {
+        let p = provider(dir)?
+        let snap = snapshot(dir, p)?
+        for job in incoming.jobs { snap.config.jobs.push(job.clone()) }
+        save_config(dir, p, snap)?
+    }?
+}

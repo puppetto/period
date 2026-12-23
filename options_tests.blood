@@ -1,0 +1,36 @@
+namespace period
+
+test "CLI preserves literal argv after the separator" {
+    let opts = parse_options(["add","literal","@daily","--env","A=a=b","--","echo","a'b","--help"])?
+    assert opts.env.get("A")? == "a=b"
+    assert opts.values.get("--command")? == "'echo' 'a'\\''b' '--help'"
+    assert (try parse_options(["add","broken"])) is .Err
+    assert (try parse_options(["edit","x"])) is .Err
+    assert (try parse_options(["remove","x","--json"])) is .Err
+    assert (try parse_options(["next","x","--count"])) is .Err
+}
+
+test "add, edit, pause, resume, remove and reload" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("period-config")?
+        defer tmp.close()?
+        let dir = tmp.path()
+        let opts = parse_options(["add","daily","@daily","echo hello","--timeout","2m","--env","A=B"])?
+        let _ = change_jobs(dir, opts)?
+        let duplicate: Option<str> = try change_jobs(dir, opts)
+        assert duplicate is .None
+        let _ = change_jobs(dir, parse_options(["edit","daily","--schedule","@weekly","--retries","2"])?)?
+        let _ = change_jobs(dir, parse_options(["pause","daily"])?)?
+        let config = load_config(dir)?
+        assert config.jobs.len() == 1
+        assert config.jobs[0].paused
+        assert config.jobs[0].schedule == "@weekly"
+        assert config.jobs[0].retries == 2
+        assert config.jobs[0].timeout == 120
+        assert config.jobs[0].env.get("A")? == "B"
+        let _ = change_jobs(dir, parse_options(["resume","daily"])?)?
+        assert !load_config(dir)?.jobs[0].paused
+        let _ = change_jobs(dir, parse_options(["remove","daily"])?)?
+        assert load_config(dir)?.jobs.is_empty()
+    }
+}
