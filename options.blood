@@ -1,7 +1,7 @@
 namespace period
 
 priv const HELP: str = """
-Period 0.2.0   Schedule commands as your user
+Period 0.2.1   Schedule commands as your user
 
   period add hello '0 9 * * MON-FRI' 'echo Good morning'
   period next hello

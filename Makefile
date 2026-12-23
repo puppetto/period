@@ -30,6 +30,8 @@ test: period check
 
 test-compat: compact period-portable
 	python3 tests/compat.py ./period-portable ./period
+	python3 tests/calendar_parity.py ./period-portable ./period
+	python3 tests/compact.py ./period
 
 # Keep the optional Workers emulator out of the build and installation.
 test-cloud: period

@@ -52,7 +52,7 @@ entry=$(sed -n 's/^ .*call fastcc i8 \(@blood\$compact_compact\.main\$[0-9a-f]*\
 test -n "$entry"
 mv ir/*-entry.ll generated-entry.ll
 mv ir/*-rt.ll runtime.ll
-# Only scalar values and opaque references cross this boundary. Keep the
+# Only fixed-layout values and opaque references cross this boundary. Keep the
 # compiler's TLS storage and fatal checks. Unsupported runtime calls will be
 # undefined symbols, so introducing one fails the link.
 sed -n '/^target datalayout = /p; /^target triple = /p' generated-entry.ll > main.ll
@@ -60,6 +60,10 @@ grep '^@__blood_rt_tls = ' runtime.ll >> main.ll
 cat >> main.ll <<EOF
 declare void @abort() noreturn
 define void @__blood_trap_integer_overflow(ptr %site) cold noreturn {
+    call void @abort()
+    unreachable
+}
+define void @__blood_trap_bounds(ptr %site, i64 %index, i64 %len) cold noreturn {
     call void @abort()
     unreachable
 }
@@ -83,10 +87,13 @@ LC_ALL=C sed -E \
 "$llvm/opt" -passes='default<Oz>,mergefunc,globaldce' size.ll -o period.bc
 "$llvm/llc" -filetype=obj -mtriple=arm64-apple-macosx15.0 -enable-machine-outliner=always \
     -machine-outliner-reruns=2 period.bc -o period.o
+# Place literal strings with the read-only constants. This uses the
+# existing 16 KiB page instead of extending the executable text segment.
 xcrun clang -Oz -mmacosx-version-min=15.0 -Wl,-dead_strip,-x -I. \
     -fno-objc-arc -fno-objc-exceptions -fno-objc-msgsend-selector-stubs \
     -fno-unwind-tables -fno-asynchronous-unwind-tables \
-    period.o "$root/compact/host.m" -lcurl -framework Foundation -o period
+    -Wl,-rename_section,__TEXT,__cstring,__DATA_CONST,__cstring \
+    period.o "$root/compact/host.m" -Wl,-delay-lcurl -framework Foundation -o period
 codesign --verify ./period
 wc -c period
 if [ "$(wc -c < period)" -ge 100000 ]; then

@@ -59,19 +59,38 @@ priv fn control(dir: Obj, v: Obj) needs { H } fails { Obj } {
 }
 
 priv fn schedule(dir: Obj, state: Obj, queue: Obj, previous: i64, now: i64, startup: bool) needs { H } {
-    let plans = H.get(state, c"plans")
     let a = H.get(state, c"jobs")
-    for i in 0..H.count(a) {
+    if !has(a) { return }
+    let buf = H.buffer(H.get(state, c"plans"))
+    // Calendar jobs can only fire on minute boundaries. Preserve document
+    // order when both calendar and interval jobs are eligible.
+    let index = if startup { H.get(state, c"startup") }
+        else if previous / 60 == now / 60 { H.get(state, c"intervals") }
+        else { none() }
+    let n = if has(index) { H.count(index) } else { H.count(a) }
+    for k in 0..n {
+        let i = if has(index) { H.integer(H.at(index, k)) } else { k }
+        let p = H.thaw(buf, i)
+        if !due(p, previous, now, startup) { continue }
         let j = H.at(a, i)
-        let p = H.at(plans, i)
-        if paused(j) || !due(p, previous, now, startup) { continue }
-        let trigger = if H.integer(H.at(p, 1)) == 0 { H.s(c"startup") } else { H.s(c"scheduled") }
+        if paused(j) { continue }
+        let trigger = if p.interval == 0 { H.s(c"startup") } else { H.s(c"scheduled") }
         launch(dir, j, trigger, queue) catch { e => warn(reason(e)) }
     }
 }
 
 priv fn replace_jobs(state: Obj, doc: Obj) needs { H } fails { Obj } {
     let plans = validate(doc)?
+    let startup = H.arr()
+    let intervals = H.arr()
+    let buf = H.buffer(plans)
+    for i in 0..H.count(jobs(doc)) {
+        let p = H.thaw(buf, i)
+        if p.interval == 0 { H.add(startup, H.num(i)) }
+        if p.interval > 0 { H.add(intervals, H.num(i)) }
+    }
+    H.put(state, c"startup", startup)
+    H.put(state, c"intervals", intervals)
     H.put(state, c"jobs", jobs(doc))
     H.put(state, c"plans", plans)
 }

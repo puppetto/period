@@ -4,7 +4,7 @@ priv fn dispatch(o: Options) -> u8 needs { H } fails { Obj } {
     let v = o.verb
     let arg = H.at(o.args, 0)
     if H.eq(v, c"help") { H.help(); return 0 }
-    if H.eq(v, c"version") { out(H.s(c"Period 0.2.0")); return 0 }
+    if H.eq(v, c"version") { out(H.s(c"Period 0.2.1")); return 0 }
     let incoming_doc = if H.eq(v, c"import") || enabled(o.flags, c"--crontab") { incoming(o)? } else { none() }
     if has(incoming_doc) && H.eq(v, c"check") {
         out(fmt(c"Valid  %@ job(s)", H.num(H.count(jobs(incoming_doc)))))
@@ -35,8 +35,8 @@ priv fn dispatch(o: Options) -> u8 needs { H } fails { Obj } {
         out(message)
         if H.matches(v, c"add|resume") && !running(dir)? { warn(H.s(c"Scheduling is stopped. Run 'period start' when ready.")) }
     } else if H.eq(v, c"provider") {
-        out(H.format(c"Source  %@\nCache   %@ (%@)\nJobs    %@", H.get(p, c"source"), H.get(p, c"cache"), otherwise(H.get(p, c"result"), H.s(c"off")), H.num(H.count(plans))))
-    } else if H.eq(v, c"check") { out(fmt(c"Valid  %@ job(s)", H.num(H.count(plans)))) }
+        out(H.format(c"Source  %@\nCache   %@ (%@)\nJobs    %@", H.get(p, c"source"), H.get(p, c"cache"), otherwise(H.get(p, c"result"), H.s(c"off")), H.num(H.count(jobs(doc)))))
+    } else if H.eq(v, c"check") { out(fmt(c"Valid  %@ job(s)", H.num(H.count(jobs(doc))))) }
     else if H.eq(v, c"status") { status(dir, doc, o.json)? }
     else if H.eq(v, c"next") { preview(o, doc)? }
     else if H.matches(v, c"show|list") { listing(dir, o, doc, plans)? }

@@ -4,7 +4,7 @@ priv fn dispatch(opts: Options) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals }
     fails { Problem, std.sys.IoError } {
     if opts.verb == "help" { line(HELP)?; return 0 }
-    if opts.verb == "version" { line("Period 0.2.0")?; return 0 }
+    if opts.verb == "version" { line("Period 0.2.1")?; return 0 }
     if opts.verb == "import" || opts.values.contains("--crontab") {
         let incoming = import_source(opts)?
         let count = incoming.jobs.len()

@@ -4,6 +4,10 @@ namespace compact
 @derive(Copy) @repr(transparent)
 priv struct Obj { raw: i64 }
 
+// Borrowed only while the table owner is live. Never store this in an Obj.
+@derive(Copy) @repr(transparent)
+priv struct PlanBuffer { raw: i64 }
+
 extern service H {
     fn pool() -> Obj = "period_pool"
     fn drain(p0: Obj) = "period_drain"
@@ -21,6 +25,7 @@ extern service H {
     fn s(p0: std.ffi.CStr) -> Obj = "period_s"
     fn eq(p0: Obj, p1: std.ffi.CStr) -> bool = "period_eq"
     fn same(p0: Obj, p1: Obj) -> bool = "period_same"
+    fn valid_name(s: Obj) -> bool = "period_valid_name"
     fn matches(p0: Obj, p1: std.ffi.CStr) -> bool = "period_matches"
     fn trim(p0: Obj) -> Obj = "period_trim"
     fn capture(text: Obj, pattern: std.ffi.CStr) -> Obj = "period_capture"
@@ -66,13 +71,22 @@ extern service H {
     fn read(p0: Obj, p1: i64) -> Obj = "period_read"
     fn save(p0: Obj, p1: Obj, p2: bool) -> bool = "period_save"
     fn delete(p0: Obj) = "period_delete"
+    fn probe(path: Obj) -> i64 = "period_probe"
     fn lock(p0: Obj, p1: bool) -> i64 = "period_lock"
     fn unlock(p0: i64) = "period_unlock"
     fn ticket(p0: i64, p1: Obj) -> bool = "period_ticket"
     fn daemon(p0: Obj) -> i64 = "period_daemon"
 
+    fn prefix(expr: Obj) -> Prefix = "period_prefix"
     fn zone(p0: Obj) -> Obj = "period_zone"
-    fn parts(p0: Obj, p1: i64) -> i64 = "period_parts"
+    fn span(zone: Obj, minute: i64) -> i64 = "period_span"
+    fn table(count: i64) -> Obj = "period_table"
+    fn buffer(owner: Obj) -> PlanBuffer = "period_buffer"
+    fn freeze(buf: PlanBuffer, i: i64, p: Plan) = "period_freeze"
+    fn thaw(buf: PlanBuffer, i: i64) -> Plan = "period_thaw"
+    fn cached(expr: Obj, tz: Obj) -> Plan = "period_cached"
+    fn remember(expr: Obj, tz: Obj, p: Plan) = "period_remember"
+    fn timeline(seconds: Obj) = "period_timeline"
     fn stamp(p0: i64, p1: Obj) -> Obj = "period_stamp"
     fn parse_time(p0: Obj) -> i64 = "period_parse_time"
     fn mask(p0: i64, p1: i64) -> i64 = "period_mask"

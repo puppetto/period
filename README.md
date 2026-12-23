@@ -5,7 +5,7 @@ A per-user cron scheduler and CLI in [Blood](https://blood-lang.org/). The singl
 It leaves your system crontab alone. Jobs stay local by default. Optional
 [cloud storage](cloud/README.md) lets several clients manage one schedule.
 
-[Website](https://period-cli.pages.dev) · [Download for Apple silicon](https://github.com/puppetto/period/releases/download/v0.2.0/period-macos-arm64.tar.gz) · [Release checksums](https://github.com/puppetto/period/releases/tag/v0.2.0) · [MIT license](LICENSE)
+[Website](https://period-cli.pages.dev) · [Download for Apple silicon](https://github.com/puppetto/period/releases/download/v0.2.1/period-macos-arm64.tar.gz) · [Release checksums](https://github.com/puppetto/period/releases/tag/v0.2.1) · [Benchmarks](https://period-cli.pages.dev/benchmarks) · [MIT license](LICENSE)
 
 The release archive contains an ad hoc signed executable for Apple silicon
 on macOS 15 or later. It has no Apple notarization. If macOS blocks the
@@ -131,6 +131,11 @@ period check
 - The five fields are minute, hour, day of month, month, and weekday. Lists,
   ranges, steps and three-letter names work. Sunday is 0 or 7. When both day
   fields are restricted and neither starts with a star, either can match.
+- **Upgrading from compact 0.2.0** · Weekday steps without an explicit end
+  now follow Blood’s portable scheduler. They run through Saturday and use
+  Sunday as day 0. For the old timing, use `5-7/2` instead of `5/2` for Friday
+  and Sunday, or `7` instead of `7/3` for Sunday alone. Preview existing steps
+  with `period next NAME` before restarting the service.
 - Presets include `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`,
   `@yearly` and `@annually`. `@reboot` fires once at scheduler startup, including
   a restart. Adding or resuming a startup job waits until the next start.

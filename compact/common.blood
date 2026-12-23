@@ -48,7 +48,7 @@ priv fn save(file: Obj, text: Obj, durable: bool) needs { H } fails { Obj } {
 }
 
 priv fn locked(file: Obj) -> bool needs { H } fails { Obj } {
-    let fd = H.lock(file, false)
+    let fd = H.probe(file)
     if fd == -2 { fail io(fmt(c"Cannot lock %@", file)) }
     H.unlock(fd)
     fd == -1

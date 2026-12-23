@@ -7,7 +7,7 @@
   <meta name="description" content="Schedule shell commands, preview upcoming runs and inspect local logs. Period is open source, written in Blood and under 100 KB on Apple silicon.">
   <meta name="theme-color" content="#f8f7f4">
   <meta property="og:title" content="Period — A tiny cron scheduler written in Blood">
-  <meta property="og:description" content="Run shell commands on a schedule. Preview runs in any time zone. A single 93,784-byte binary on Apple silicon.">
+  <meta property="og:description" content="Run shell commands on a schedule. Preview runs in any time zone. A single 94,888-byte binary on Apple silicon.">
   <meta property="og:image" content="https://period-cli.pages.dev/preview.jpg">
   <meta property="og:url" content="https://period-cli.pages.dev/">
   <meta property="og:type" content="website">
@@ -50,16 +50,16 @@
       </div>
       <section class="hero" aria-label="Period cron scheduler">
         <div class="intro">
-          <a class="eyebrow release" href="https://github.com/puppetto/period/releases/tag/v0.2.0">
-            <span class="live-dot"></span>v0.2.0 <span class="slash">/</span> Open source
+          <a class="eyebrow release" href="https://github.com/puppetto/period/releases/tag/v0.2.1">
+            <span class="live-dot"></span>v0.2.1 <span class="slash">/</span> Open source
           </a>
           <h1>Period<span>.</span></h1>
           <p>A tiny cron scheduler <br>written in <a href="https://blood-lang.org/">Blood</a>.</p>
           <div class="cta">
-            <a class="download" href="https://github.com/puppetto/period/releases/download/v0.2.0/period-macos-arm64.tar.gz">
+            <a class="download" href="https://github.com/puppetto/period/releases/download/v0.2.1/period-macos-arm64.tar.gz">
               <i data-icon="download"></i>Download for Mac
             </a>
-            <div class="spec"><b>93,784 bytes</b><span>Apple silicon · macOS 15+</span></div>
+            <div class="spec"><b>94,888 bytes</b><span>Apple silicon · macOS 15+</span></div>
           </div>
         </div>
         <div class="scale" aria-hidden="true">
@@ -122,7 +122,7 @@
             <button aria-pressed="true" data-method="binary">Mac download</button>
             <button aria-pressed="false" data-method="source">Build from source</button>
           </div>
-          <p id="binary">On Apple silicon with macOS 15+, download the <a href="https://github.com/puppetto/period/releases/download/v0.2.0/period-macos-arm64.tar.gz">archive</a> and <a href="https://github.com/puppetto/period/releases/download/v0.2.0/SHA256SUMS">checksums</a> into the same folder. Run these commands there. The binary is ad hoc signed. If macOS blocks it, build from source.</p>
+          <p id="binary">On Apple silicon with macOS 15+, download the <a href="https://github.com/puppetto/period/releases/download/v0.2.1/period-macos-arm64.tar.gz">archive</a> and <a href="https://github.com/puppetto/period/releases/download/v0.2.1/SHA256SUMS">checksums</a> into the same folder. Run these commands there. The binary is ad hoc signed. If macOS blocks it, build from source.</p>
           <p id="source" hidden>Install <a href="https://github.com/anomalyco/blood/tree/v0.0.19#get-started">Blood 0.0.19</a> and Clang 16 or newer. On Apple silicon, Homebrew LLVM enables the compact build. Other platforms use the larger portable build.</p>
           <div class="snippet"><pre id="setup">shasum -a 256 -c SHA256SUMS &amp;&amp;
 tar -xzf period-macos-arm64.tar.gz &amp;&amp;
@@ -161,7 +161,7 @@ period remove hello</pre><button data-copy="logs" aria-label="Copy log and clean
             <p>Yes. Run <code>period unit</code> for a launchd or systemd definition and follow the <a href="https://github.com/puppetto/period#optional-login-service">login service instructions</a>. Period skips runs missed while the scheduler is stopped.</p>
           </details>
           <details><summary>How small is the executable?</summary>
-            <p>The v0.2.0 executable is 93,784 bytes on Apple silicon with macOS 15 or later. The compact build uses Blood and a native Objective-C bridge to system libraries. It needs no separate runtime. The larger portable build has the same commands. Testing so far covers Apple silicon.</p>
+            <p>The v0.2.1 executable is 94,888 bytes on Apple silicon with macOS 15 or later. The compact build uses Blood and a native Objective-C bridge to system libraries. It needs no separate runtime. The larger portable build has the same commands. See the <a href="/benchmarks">performance comparison</a> on Apple silicon.</p>
           </details>
         </div>
       </div>

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Period · Cron benchmark</title>
+<link rel="icon" href="/mark.svg">
+<style>
+:root{--red:#b10a17;--line:#dedbd6;--muted:#635d58;--ink:#191718;--paper:#faf9f6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{margin:auto;max-width:1160px;padding:36px 5% 62px}a{color:var(--red);text-underline-offset:3px}
+header,.controls,.row,.lead{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header{padding-bottom:22px;border-bottom:1px solid var(--line)}.brand{font-size:25px;font-weight:680;letter-spacing:-.06em}.brand:after{content:'';display:inline-block;width:.22em;height:.22em;border-radius:50%;background:var(--red);margin-left:.06em}
+.meta,code,.num,th{font:12px/1.5 ui-monospace,Menlo,monospace}.meta,th{letter-spacing:.03em;color:var(--muted)}
+h1,h2,p{margin:0}h1{font-size:clamp(38px,5.6vw,72px);letter-spacing:-.058em;line-height:1.04;font-weight:600;max-width:880px;margin:42px 0 18px}h2{font-size:28px;letter-spacing:-.045em;margin:36px 0 14px}
+p{line-height:1.52;color:#4e4946;max-width:76ch;text-wrap:pretty}.intro{font-size:18px}.accent{color:var(--red)}
+.controls{justify-content:flex-start;margin:34px 0 12px;flex-wrap:wrap}label{font-size:13px;color:var(--muted)}
+select{display:block;margin-top:6px;border:1px solid #bbb6af;background:#fff;padding:11px 34px 11px 12px;border-radius:8px;font:500 15px/1.4 inherit;font-family:inherit;font-size:16px;color:var(--ink);min-height:44px;max-width:100%}
+#formula{margin-left:auto;align-self:flex-end;padding-block:10px;font-size:14px;color:var(--red)}
+#caption,#size-caption{font-size:14px;margin-bottom:24px}#scale-title{padding-top:32px;border-top:1px solid var(--line)}.controls label{max-width:100%}.matrix{max-width:100%}
+.row{display:grid;grid-template-columns:174px minmax(60px,1fr) 105px;position:relative;border-bottom:1px solid var(--line);padding:13px 0;font-size:15px;gap:20px}
+.row .num{text-align:right;font-size:14px}.row.period{font-weight:620;color:var(--red)}.period .num{font-weight:620}
+.track{height:18px;position:relative}.grid{height:1px;background:var(--line);position:absolute;left:0;right:0;top:50%}
+.rule,.dot,.spread,.tick{position:absolute;top:50%;transform:translate(-50%,-50%)}.rule{height:16px;width:1px;background:var(--line)}
+.dot{background:currentColor;border-radius:50%;width:11px;height:11px}.spread{height:5px;transform:translateY(-50%);background:currentColor;opacity:.5}.tick{font:11px ui-monospace,Menlo,monospace;color:var(--muted)}
+.axis{border:0;padding-top:12px;font-size:12px;color:var(--muted)}.axis .num{font-size:12px}
+.small{font-size:13px;color:var(--muted)}.notes{border-top:1px solid var(--line);margin-top:30px;display:grid;grid-template-columns:1fr 1fr;gap:42px}
+.matrix{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}
+th,td{text-align:right;padding:12px 9px;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left;padding-left:0;position:sticky;left:0;background:var(--paper)}
+th{font-weight:500}tr.period td{color:var(--red);font-weight:600}.winner{background:#e7ebe3;font-weight:650}
+details{border-top:1px solid var(--line);margin-top:32px;padding-top:22px}summary{font-size:18px;font-weight:600;cursor:pointer}
+li{line-height:1.55;margin:8px 0}.sources{display:flex;gap:16px;flex-wrap:wrap;margin-top:24px;font-size:14px}
+@media(max-width:680px){body{padding:20px 5% 38px}header .meta{text-align:right;font-size:11px}h1{margin-top:28px}.notes{display:block}.controls{display:grid;gap:10px;grid-template-columns:1fr}select{width:100%}#formula{margin:0;padding:2px 0}label{min-width:0}.row{grid-template-columns:114px 1fr 70px;gap:10px;font-size:13px}.num,.row .num{font-size:12px}.tick{font-size:9px}.dot{width:9px;height:9px}.axis,.axis .num{font-size:11px}th,td{font-size:12px;padding:11px 8px}h2{font-size:24px}#caption{margin-bottom:12px}.intro{font-size:16px}}
+@media print{body{padding:12px;max-width:none}.matrix{overflow:visible}.notes,table,#chart{break-inside:avoid}h1{font-size:40px}select{appearance:none}th,td{font-size:11px}.track *{print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="https://period-cli.pages.dev/" style="text-decoration:none;color:inherit">Period</a><div class="meta">v0.2.1 &nbsp; / &nbsp; M4 Max &nbsp; / &nbsp; 22 Dec 2026</div></header>
+<main>
+<h1>How fast is the next run<span class="accent">?</span></h1>
+<p class="intro" id="overview"></p>
+<div class="controls">
+<label>Measurement<select id="mode">
+<option value="next">Next run · UTC</option><option value="named">Next run · New York</option>
+<option value="first">Repeat a schedule · UTC</option><option value="compile">Parse without plan cache · UTC</option><option value="due">Check if due · UTC</option><option value="cli">Full CLI request · UTC</option>
+</select></label>
+<label>Schedule<select id="case"></select></label><code id="formula"></code>
+</div>
+<p id="caption"></p>
+<div id="chart" aria-live="polite"></div>
+<p class="small">Each dot marks the median. The short bars show the middle 50% of batches. The time scale is logarithmic. Equal distances represent equal ratios. Lower is faster.</p>
+<h2 id="matrix-title"></h2>
+<div class="matrix" tabindex="0" aria-label="Timings for all schedules"><table id="matrix"></table></div>
+<p id="foot" class="small" style="margin-top:12px"></p>
+<section aria-labelledby="scale-title">
+<h2 id="scale-title">From one job to 10,000</h2>
+<p id="scale-lead"></p>
+<div class="controls">
+<label>Operation<select id="operation">
+<option value="sweep">Find every next run</option><option value="scan">Check every job due</option>
+<option value="list">List jobs as JSON</option><option value="check">Validate the job file</option><option value="preview">Preview a schedule</option>
+</select></label>
+<label>Workload<select id="workload"></select></label>
+</div>
+<p id="size-caption"></p>
+<div class="matrix" tabindex="0" aria-label="Timing by workload size"><table id="size-table"></table></div>
+<p class="small" style="margin-top:12px">Each cell gives the time for the entire batch. Shading marks the lowest median. The two in-memory tests exclude loading the file, running commands and writing results.</p>
+</section>
+<div class="notes">
+<section><h2>Inside the scheduler</h2><p>Period now jumps to the next allowed minute, hour and day using bit masks. When a clock offset changes, the search resumes at that boundary. The running service checks interval jobs between minutes and keeps compiled schedules together in memory.</p></section>
+<section><h2>Starting from the shell</h2><p id="launch"></p></section>
+</div>
+<h2>What happens when clocks change?</h2>
+<p>All seven engines agreed on 512 scheduled timestamps per engine across the two timed zones. Two additional New York examples produced different policies. They were excluded from timing.</p>
+<div class="matrix" tabindex="0" aria-label="Daylight saving time behavior">
+<table><thead><tr><th>Library</th><th>Missing 02:30 on Mar 8</th><th>Repeated 01:30 on Nov 1</th></tr></thead><tbody id="dst"></tbody></table>
+</div>
+<details><summary>Method, versions and limits</summary>
+<ul>
+<li>Apple M4 Max, macOS 15.7.4, arm64. Timed one library at a time. The start was January 1, 2026 at 00:00 UTC, exclusive. This is an in-process benchmark of calendar calculations. It excludes job execution, storage, network requests and process startup except for full CLI measurements.</li>
+<li>Three shuffled passes with separate processes. Each process discarded three warm-up batches then recorded five. The summary uses the median per-operation time across all 15 batches. Thirty-one timed process launches per CLI case followed four warm-ups. Both CLI builds were checked against the same expected dates.</li>
+<li>Repeated inputs and warm caches can benefit some libraries. Normalized timings include the public API, runtime and time zone costs. For stateful iterators, resetting the cursor is included once per 32 dates. Warm-up matters for JavaScript. A separate extended run is in the data bundle.</li>
+<li>Period uses Blood 0.0.19. The compact engine includes the native Mac bridge. The portable engine uses the pinned Blood schedule and time packages. Both test drivers import the unchanged calendar code. The compact CLI is the complete release binary. The calendar drivers use a separate timing entry point.</li>
+<li>Go 1.27.5 with robfig/cron 3.0.1, Rust 1.100.1 with croner 5.1.1, Node 24.9.0 with Croner 11.2.0 and cron-parser 5.11.0, Python 3.13.7 with croniter 8.0.1. These measurements apply to this machine and this workload.</li>
+<li>For the scale tests, each CLI had its own temporary home and the same generated jobs. The CLI measurements use seven runs after a warm-up in shuffled order. Listing checks lock state. There were no active commands. Bulk in-memory tests use the same three-pass protocol as the main comparison and verify result sums.</li>
+<li>Compact 0.2.0 in the top chart is an earlier measurement on the same computer. The scale tables rerun that release alongside the new builds. The repeated-schedule test permits normal caches. The separate parsing test bypasses Period’s expression cache with UTC already available.</li>
+</ul>
+<div class="sources"><a href="https://github.com/puppetto/period/tree/v0.2.1">Period release source</a><a href="https://github.com/puppetto/period/releases/download/v0.2.1/period-benchmarks.zip">Raw timings and harness</a><a href="https://github.com/puppetto/period/blob/v0.2.1/compact/calendar.blood">Compact calendar</a><a href="https://github.com/puppetto/period/blob/v0.2.1/schedule.blood">Portable calendar</a></div>
+</details>
+</main>
+<script src="/benchmarks.js"></script></body></html>

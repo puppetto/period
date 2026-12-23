@@ -20,16 +20,16 @@ priv fn preview(o: Options, doc: Obj) needs { H } fails { Obj } {
     let cursor = time / 1000
     if time % 1000 < 0 { cursor -= 1 }
     let a = H.arr()
-    if H.integer(H.at(p, 1)) == 0 {
+    if p.interval == 0 {
         if !o.json { out(H.s(c"At service startup")) }
     } else {
         for _ in 0..count {
             cursor = next_slot(p, cursor)?
-            if o.json { H.add(a, H.stamp(cursor * 1000, none())) }
-            else { out(H.stamp(cursor * 1000, H.at(p, 0))) }
+            if o.json { H.add(a, H.num(cursor)) }
+            else { out(H.stamp(cursor * 1000, p.zone)) }
         }
     }
-    if o.json { out(H.json(a, false)) }
+    if o.json { H.timeline(a) }
 }
 
 priv fn records(dir: Obj) -> Obj needs { H } fails { Obj } {
@@ -81,10 +81,12 @@ priv fn listing(dir: Obj, o: Options, doc: Obj, plans: Obj) needs { H } fails { 
     let one = H.eq(o.verb, c"show")
     let target = if one { position(doc, H.at(o.args, 0))? } else { -1 }
     let rows = records(dir)?
+    let buf = H.buffer(plans)
     let result = H.arr()
     let width: i64 = 8
     let col: i64 = 10
-    for i in 0..H.count(a) {
+    let columns = if one || o.json { 0i64 } else { H.count(a) }
+    for i in 0..columns {
         let job = H.at(a, i)
         if H.length(named(job)) > width { width = H.length(named(job)) }
         let n = H.length(H.get(job, c"schedule"))
@@ -94,21 +96,23 @@ priv fn listing(dir: Obj, o: Options, doc: Obj, plans: Obj) needs { H } fails { 
         if H.count(a) == 0 { out(H.s(c"No jobs. Try period add hello @daily 'echo hello'")); return }
         out(pair(c"%@  STATE    %@  LAST       NEXT", H.pad(H.s(c"NAME"), width), H.pad(H.s(c"SCHEDULE"), col)))
     }
+    let latest = H.map()
+    for r in 0..H.count(rows) {
+        let row = H.at(rows, r)
+        H.set(latest, named(row), H.get(row, c"status"))
+    }
+    let now = H.now() / 1000
     for i in 0..H.count(a) {
         if one && i != target { continue }
         let j = H.at(a, i)
         if one && o.json { out(H.json(j, false)); return }
         let name = named(j)
-        let p = H.at(plans, i)
+        let p = H.thaw(buf, i)
         let busy = locked(job_lock(dir, name))?
         let state = if busy { H.s(c"running") } else if paused(j) { H.s(c"paused") } else { H.s(c"ready") }
-        let last = none()
-        for r in 0..H.count(rows) {
-            let row = H.at(rows, r)
-            if H.same(name, named(row)) { last = H.get(row, c"status") }
-        }
-        let calendar = !paused(j) && H.integer(H.at(p, 1)) != 0
-        let t = if calendar { next_slot(p, H.now() / 1000)? * 1000 } else { 0 }
+        let last = H.lookup(latest, name)
+        let calendar = !paused(j) && p.interval != 0
+        let t = if calendar { next_slot(p, now)? * 1000 } else { 0 }
         let expr = H.get(j, c"schedule")
         if o.json {
             let entry = H.map()
@@ -122,7 +126,7 @@ priv fn listing(dir: Obj, o: Options, doc: Obj, plans: Obj) needs { H } fails { 
             H.add(result, entry)
             continue
         }
-        let next = if calendar { H.stamp(t, H.at(p, 0)) } else if paused(j) { H.s(c"—") } else { H.s(c"service startup") }
+        let next = if calendar { H.stamp(t, p.zone) } else if paused(j) { H.s(c"—") } else { H.s(c"service startup") }
         last = otherwise(last, H.s(c"—"))
         if one {
             out(H.format(c"%@  ·  %@\nSchedule   %@  (%@)", name, state, expr, H.get(j, c"tz")))

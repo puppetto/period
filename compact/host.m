@@ -36,11 +36,13 @@ id period_init(void) {
     signal(SIGHUP, notify);
     return NSProcessInfo.processInfo.arguments;
 }
+static void reset_zones(void);
 Num period_signal(void) {
     Num n = wake;
     if (n == SIGHUP) {
         wake = 0;
         [NSTimeZone resetSystemTimeZone];
+        reset_zones();
     }
     return n;
 }
@@ -82,21 +84,53 @@ Text period_unit(Key kind, Text exe, Text home) {
         return F(S(launchd_text), exe, home, home);
     return F(S(systemd_text), exe, home);
 }
-Text period_format(Key f, id a, id b, id c, id d) { return F(S(f), a, b, c, d); }
-Text period_s(Key s) { return S(s); }
-bool period_eq(Text a, Key b) { return [a isEqual:S(b)]; }
+// All Key arguments below point at static Blood literals. Avoid creating
+// a temporary NSString for each property access in a large jobs document.
+Text period_s(Key key) {
+    static struct { Key key; Text value; } cache[512];
+    unsigned slot = (uintptr_t)key % 512;
+    if (cache[slot].key != key) {
+        [cache[slot].value autorelease];
+        cache[slot].key = key;
+        cache[slot].value = [[NSString alloc] initWithUTF8String:key];
+    }
+    return cache[slot].value;
+}
+Text period_format(Key f, id a, id b, id c, id d) { return F(period_s(f), a, b, c, d); }
+bool period_eq(Text a, Key b) { return [a isEqual:period_s(b)]; }
 bool period_same(id a, id b) { return [a isEqual:b]; }
+bool period_valid_name(Text s) {
+    const char *value = UTF(s);
+    const char *allowed = "._-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    return value && s.length && s.length <= 64 && strchr(allowed + 3, value[0]) &&
+           strspn(value, allowed) == s.length;
+}
 bool period_matches(Text s, Key pattern) {
     if (!s)
         return false;
-    NSRange r = [s rangeOfString:S(pattern) options:NSRegularExpressionSearch | NSAnchoredSearch];
+    // Simple token alternatives are used for flags, verbs and schema keys.
+    if (!strpbrk(pattern, "[.*+?^$(){}\\")) {
+        const char *text = UTF(s);
+        size_t n = s.length;
+        if (!text || n != strlen(text))
+            return false;
+        for (;;) {
+            size_t k = strcspn(pattern, "|");
+            if (n == k && !memcmp(pattern, text, n))
+                return true;
+            if (!pattern[k])
+                return false;
+            pattern += k+1;
+        }
+    }
+    NSRange r = [s rangeOfString:period_s(pattern) options:NSRegularExpressionSearch | NSAnchoredSearch];
     return r.location == 0 && r.length == s.length;
 }
 Text period_trim(Text s) {
     return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 Text period_lower(Text s) { return s.lowercaseString; }
-id period_split(Text s, Key sep) { return [s componentsSeparatedByString:S(sep)]; }
+id period_split(Text s, Key sep) { return [s componentsSeparatedByString:period_s(sep)]; }
 Text period_join(List a, Key sep) { return [a componentsJoinedByString:S(sep)]; }
 Text period_slice(Text s, Num start, Num end) {
     if (end < 0)
@@ -109,7 +143,7 @@ Text period_replace(Text s, Key a, Key b) {
     return [s stringByReplacingOccurrencesOfString:S(a) withString:S(b)];
 }
 Num period_find(Text s, Key sub) {
-    NSUInteger i = [s rangeOfString:S(sub)].location;
+    NSUInteger i = [s rangeOfString:period_s(sub)].location;
     return !s || i == NSNotFound ? -1 : (Num)i;
 }
 Num period_length(Text s) { return s.length; }
@@ -142,8 +176,8 @@ id period_null_value(void) { return NSNull.null; }
 List period_arr(void) { return [NSMutableArray array]; }
 Map period_map(void) { return [NSMutableDictionary dictionary]; }
 id period_keys(Map a) { return a.allKeys; }
-id period_get(Map a, Key k) { return a[S(k)]; }
-void period_put(Map a, Key k, id v) { a[S(k)] = v; }
+id period_get(Map a, Key k) { return a[period_s(k)]; }
+void period_put(Map a, Key k, id v) { a[period_s(k)] = v; }
 id period_at(List a, Num i) { return i >= 0 && i < a.count ? a[i] : nil; }
 Num period_count(id a) { return [a count]; }
 void period_add(List a, id v) {
@@ -176,19 +210,53 @@ static Text json(id v) {
                      error:NULL]);
 }
 // Preserve the portable file layout and stable field ordering.
-static void encode(NSMutableString *s, id v, Text indent, NSArray *order) {
+static void scalar(NSMutableString *s, id v) {
+    // Most catalog keys and values are printable ASCII without escapes.
+    // Delegate all other strings to the system serializer.
+    if ([v isKindOfClass:NSString.class]) {
+        const unsigned char *p = (const unsigned char *)UTF(v);
+        size_t i = 0;
+        while (p && p[i] >= 32 && p[i] < 127 && p[i] != '"' && p[i] != '\\')
+            ++i;
+        if (i == [v length]) {
+            [s appendString:@"\""];
+            [s appendString:v];
+            [s appendString:@"\""];
+            return;
+        }
+    } else if (v == NSNull.null || v == (id)kCFBooleanTrue || v == (id)kCFBooleanFalse) {
+        [s appendString:v == NSNull.null ? @"null" : v == (id)kCFBooleanTrue ? @"true" : @"false"];
+        return;
+    }
+    [s appendString:json(v)];
+}
+
+static void encode(NSMutableString *s, id v, Text indent, NSArray *order, NSArray **shape) {
     bool map = [v isKindOfClass:NSDictionary.class];
     if (!map && ![v isKindOfClass:NSArray.class]) {
-        [s appendString:json(v)];
+        scalar(s, v);
         return;
     }
     [s appendString:map ? @"{" : @"["];
     Text pad = indent ? [indent stringByAppendingString:@"  "] : nil;
-    NSArray *keys = map ? [[v allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
-        NSUInteger i = [order indexOfObject:a], j = [order indexOfObject:b];
-        return i == j ? [a compare:b] : i < j ? NSOrderedAscending : NSOrderedDescending;
-    }]
-                        : v;
+    NSArray *keys = v;
+    if (map) {
+        // Consecutive jobs and run records usually have exactly the same keys.
+        keys = shape ? *shape : nil;
+        if (keys && keys.count == [v count]) {
+            for (Text k in keys)
+                if (!v[k]) { keys = nil; break; }
+        } else keys = nil;
+        if (!keys) {
+            keys = [[v allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+                NSUInteger i = [order indexOfObject:a], j = [order indexOfObject:b];
+                return i == j ? [a compare:b] : i < j ? NSOrderedAscending : NSOrderedDescending;
+            }];
+            if (shape)
+                *shape = keys;
+        }
+    }
+    NSArray *children = nil;
     bool first = true;
     for (id k in keys) {
         if (!first)
@@ -196,9 +264,11 @@ static void encode(NSMutableString *s, id v, Text indent, NSArray *order) {
         first = false;
         if (pad)
             [s appendString:pad];
-        if (map)
-            [s appendFormat:@"%@%@", json(k), pad ? @": " : @":"];
-        encode(s, map ? v[k] : k, pad, order);
+        if (map) {
+            scalar(s, k);
+            [s appendString:pad ? @": " : @":"];
+        }
+        encode(s, map ? v[k] : k, pad, order, &children);
     }
     if (!first && indent)
         [s appendString:indent];
@@ -209,7 +279,7 @@ Text period_json(id v, bool pretty) {
     encode(s, v, pretty ? @"\n" : nil,
            [@"version name schedule command cwd tz paused timeout retries env running pid trigger "
             @"started home jobs enabled next last duration_ms attempt status code output truncated"
-               componentsSeparatedByString:@" "]);
+               componentsSeparatedByString:@" "], NULL);
     return s;
 }
 Text period_dir(Text path) {
@@ -300,10 +370,11 @@ bool period_save(Text path, Text text, bool durable) {
     return true;
 }
 void period_delete(Text path) { unlink(UTF(path)); }
-Num period_lock(Text path, bool wait) {
-    int fd = open(UTF(path), O_CLOEXEC | O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600);
+// A missing file cannot be locked. Only writers need to create one.
+static Num try_lock(Text path, bool wait, bool create) {
+    int fd = open(UTF(path), O_CLOEXEC | O_RDWR | O_NOFOLLOW | O_NONBLOCK | (create ? O_CREAT : 0), 0600);
     if (fd < 0)
-        return -2;
+        return !create && errno == ENOENT ? -3 : -2;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
         close(fd);
@@ -315,6 +386,8 @@ Num period_lock(Text path, bool wait) {
     close(fd);
     return result;
 }
+Num period_lock(Text path, bool wait) { return try_lock(path, wait, true); }
+Num period_probe(Text path) { return try_lock(path, false, false); }
 void period_unlock(Num fd) {
     if (fd >= 0)
         close((int)fd);
@@ -323,19 +396,152 @@ bool period_ticket(Num fd, Text value) {
     return !ftruncate(fd, 0) && send_all(fd, UTF(value), period_size(value));
 }
 
+// This is the by-value layout of compact.Plan. Frozen service plans keep
+// their zone alive even after eviction or a reload of the system time zone.
+typedef struct {
+    NSArray *zone;
+    Num interval;
+    uint64_t minutes, hours, days, months, week;
+} Plan;
+// One fixed-size table per validated document. The owner holds the zone
+// dictionary for the lifetime of its rows, including across SIGHUP.
+typedef struct { size_t count; Plan rows[]; } Table;
+// Every admitted expression has a terminating zero in the 32-byte value.
+// An empty prefix asks Blood to use its full expression parser.
+typedef struct { unsigned char raw[32]; } Prefix;
+Prefix period_prefix(Text s) {
+    Prefix p = {0};
+    NSUInteger n = s.length;
+    if (n < sizeof p.raw) {
+        const char *text = UTF(s);
+        if (text && strlen(text) == n)
+            memcpy(p.raw, text, n);
+    }
+    return p;
+}
+static Map zones;
+id period_table(Num count) {
+    if (!zones)
+        zones = [NSMutableDictionary new];
+    NSMutableData *data = [NSMutableData dataWithLength:sizeof(Table) + count * sizeof(Plan)];
+    ((Table *)data.mutableBytes)->count = count;
+    return @[ data, zones ];
+}
+Table *period_buffer(NSArray *owner) { return [owner[0] mutableBytes]; }
+void period_freeze(Table *table, Num index, Plan p) {
+    if ((size_t)index >= table->count)
+        abort();
+    table->rows[index] = p;
+}
+Plan period_thaw(const Table *table, Num index) {
+    if ((size_t)index >= table->count)
+        abort();
+    return table->rows[index];
+}
+
+// Small, bounded cache for repeated job definitions. Only successfully
+// validated pairs are admitted. Equality is always checked after hashing.
+typedef struct { Text expr, tz; Plan p; } Entry;
+static Entry plans[64];
+static NSArray *utcZone;
+static Entry *entry(Text expr, Text tz) {
+    return plans + ((expr.hash ^ tz.hash) % 64);
+}
+Plan period_cached(Text expr, Text tz) {
+    Entry *e = entry(expr, tz);
+    if ([e->expr isEqualToString:expr] && [e->tz isEqualToString:tz])
+        return e->p;
+    return (Plan){.interval = -2};
+}
+void period_remember(Text expr, Text tz, Plan p) {
+    if (expr.length > 1024)
+        return;
+    Entry *e = entry(expr, tz);
+    [e->expr release];
+    [e->tz release];
+    *e = (Entry){[expr copy], [tz copy], p};
+}
+
+typedef struct { Num from, info; } Span;
+typedef struct { unsigned count, cursor; Span periods[128]; } Offsets;
+static NSArray *lastZone;
+static Offsets *recent;
+static void reset_zones(void) {
+    for (unsigned i = 0; i < 64; i++) {
+        [plans[i].expr release];
+        [plans[i].tz release];
+    }
+    memset(plans, 0, sizeof plans);
+    [zones release];
+    zones = nil;
+    utcZone = lastZone = nil;
+}
+
 id period_zone(Text name) {
-    if ([name isEqual:@"local"])
-        return @[ NSTimeZone.systemTimeZone, name ];
-    if (name.length > 255 || !period_matches(name, "[a-zA-Z0-9+_-]+(?:/[a-zA-Z0-9+_-]+)*"))
+    if (!zones)
+        zones = [NSMutableDictionary new];
+    NSArray *found = zones[name];
+    if (found)
+        return found;
+    NSTimeZone *zone;
+    if ([name isEqual:@"local"]) {
+        zone = NSTimeZone.systemTimeZone;
+    } else if ([name isEqual:@"UTC"]) {
+        zone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    } else {
+        if (name.length > 255 || !period_matches(name, "[a-zA-Z0-9+_-]+(?:/[a-zA-Z0-9+_-]+)*"))
+            return nil;
+        Text file = [@"/usr/share/zoneinfo" stringByAppendingPathComponent:name];
+        struct stat st;
+        if (stat(UTF(file), &st) || !S_ISREG(st.st_mode))
+            return nil;
+        zone = [NSTimeZone timeZoneWithName:name]
+            ?: [NSTimeZone timeZoneWithName:name data:[NSData dataWithContentsOfFile:file]];
+    }
+    if (!zone)
         return nil;
-    Text file = [@"/usr/share/zoneinfo" stringByAppendingPathComponent:name];
-    struct stat st;
-    if (stat(UTF(file), &st) || !S_ISREG(st.st_mode))
-        return nil;
-    // Preserve the requested identifier when Foundation aliases UTC to GMT.
-    NSTimeZone *zone = [NSTimeZone timeZoneWithName:name]
-                         ?: [NSTimeZone timeZoneWithName:name data:[NSData dataWithContentsOfFile:file]];
-    return zone ? @[ zone, name ] : nil;
+    found = @[ zone, name, [NSMutableData dataWithLength:sizeof(Offsets)] ];
+    zones[name] = found;
+    if ([name isEqual:@"UTC"])
+        utcZone = found;
+    return found;
+}
+
+// Return the exclusive end (UTC minute) and signed offset, biased by
+// one day. Only whole UTC minute boundaries are eligible for calendar jobs.
+Num period_span(NSArray *zone, Num minute) {
+    const Num limit = 153722868;
+    if (zone == utcZone)
+        return limit * 4096 + 1440;
+    if (zone != lastZone) {
+        recent = [zone[2] mutableBytes];
+        lastZone = zone;
+    }
+    Offsets *cache = recent;
+    if (cache->count) {
+        unsigned n = cache->cursor;
+        for (unsigned i = 0; i < cache->count; i++) {
+            Span w = cache->periods[n];
+            if (minute >= w.from && minute < (w.info >> 12)) {
+                cache->cursor = n;
+                return w.info;
+            }
+            if (++n == cache->count)
+                n = 0;
+        }
+    }
+    CFTimeZoneRef tz = (CFTimeZoneRef)zone[0];
+    CFAbsoluteTime when = minute * 60 - kCFAbsoluteTimeIntervalSince1970;
+    Num shift = (Num)floor(CFTimeZoneGetSecondsFromGMT(tz, when) / 60);
+    CFAbsoluteTime change = CFTimeZoneGetNextDaylightSavingTimeTransition(tz, when);
+    Num end = change > when && change != 0
+        ? (Num)ceil((change + kCFAbsoluteTimeIntervalSince1970) / 60) : limit;
+    Num info = end * 4096 + 1440 + shift;
+    if (cache->count == 128)
+        cache->count = 0;
+    cache->cursor = cache->count++;
+    cache->periods[cache->cursor] = (Span){minute, info};
+    return info;
 }
 static struct tm civil(NSTimeZone *zone, Num seconds) {
     time_t t = seconds + (zone ? CFTimeZoneGetSecondsFromGMT((CFTimeZoneRef)zone,
@@ -345,28 +551,69 @@ static struct tm civil(NSTimeZone *zone, Num seconds) {
     gmtime_r(&t, &out);
     return out;
 }
-Num period_parts(NSArray *zone, Num seconds) {
-    struct tm t = civil(zone[0], seconds);
-    return ((((t.tm_mon + 1) * 32 + t.tm_mday) * 8 + t.tm_wday) * 24 + t.tm_hour) * 60 + t.tm_min;
+static void pair_digits(char *dest, unsigned value) {
+    dest[0] = '0' + value / 10;
+    dest[1] = '0' + value % 10;
+}
+// All supported dates fit exactly four year digits.
+static void utc_time(char *b, struct tm tm) {
+    unsigned year = tm.tm_year + 1900;
+    memcpy(b, "0000-00-00T00:00:00Z", 20);
+    pair_digits(b, year / 100);
+    pair_digits(b + 2, year % 100);
+    pair_digits(b + 5, tm.tm_mon + 1);
+    pair_digits(b + 8, tm.tm_mday);
+    pair_digits(b + 11, tm.tm_hour);
+    pair_digits(b + 14, tm.tm_min);
+    pair_digits(b + 17, tm.tm_sec);
+}
+void period_timeline(NSArray *seconds) {
+    // Emit only complete previews. The CLI bounds the count at 1,000.
+    NSMutableData *storage = [NSMutableData dataWithLength:seconds.count * 23 + 3];
+    char *buf = storage.mutableBytes, *b = buf;
+    *b++ = '[';
+    for (NSNumber *t in seconds) {
+        if (b != buf + 1)
+            *b++ = ',';
+        *b++ = '"';
+        utc_time(b, civil(nil, t.longLongValue));
+        b += 20;
+        *b++ = '"';
+    }
+    *b++ = ']';
+    *b++ = '\n';
+    send_all(1, buf, b - buf);
 }
 Text period_stamp(Num ms, NSArray *zone) {
     Num t = ms / 1000 - (ms % 1000 < 0);
     struct tm tm = civil(zone[0], t);
     char b[100];
-    strftime(b, sizeof b, zone ? "%a %F %T" : "%FT%T", &tm);
     if (zone) {
+        strftime(b, sizeof b, "%a %F %T", &tm);
         Text abbr = [zone[0] abbreviationForDate:[NSDate dateWithTimeIntervalSince1970:t]];
         return F(@"%s %@", b, [zone[1] isEqual:@"UTC"] ? @"UTC" : abbr);
     }
-    return ms % 1000 ? F(@"%s.%03lldZ", b, ms - t * 1000) : F(@"%sZ", b);
+    utc_time(b, tm);
+    b[20] = 0;
+    if (ms % 1000 == 0)
+        return S(b);
+    b[19] = 0;
+    return F(@"%s.%03lldZ", b, ms - t * 1000);
+}
+static bool digits_match(const char *p, const char *format) {
+    for (; *format; p++, format++) {
+        if (*format == '#' ? *p < '0' || *p > '9' : *p != *format)
+            return false;
+    }
+    return true;
 }
 Num period_parse_time(Text s) {
     // timegm normalizes impossible dates, so compare the civil fields as well.
-    if (!period_matches(s, "[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?(?:["
-                           "Zz]|[-+][0-9]{2}:[0-9]{2})"))
+    const char *p = UTF(s);
+    if (!p || s.length < 20 || s.length != strlen(p) || !digits_match(p, "####-##-##") ||
+        (p[10] != 'T' && p[10] != 't') || !digits_match(p + 11, "##:##:##"))
         return INT64_MIN;
     int year, month, day, h, m, sec;
-    const char *p = UTF(s);
     if (sscanf(p, "%4d-%2d-%2d%*c%2d:%2d:%2d", &year, &month, &day, &h, &m, &sec) != 6 || h > 23 ||
         m > 59 || sec > 60)
         return INT64_MIN;
@@ -382,6 +629,8 @@ Num period_parse_time(Text s) {
     p += 19;
     Num ns = 0;
     if (*p == '.') {
+        if (p[1] < '0' || p[1] > '9')
+            return INT64_MIN;
         Num place = 100000000;
         while (*++p >= '0' && *p <= '9') {
             ns += (*p - '0') * place;
@@ -390,9 +639,13 @@ Num period_parse_time(Text s) {
     }
     if (*p == '+' || *p == '-') {
         int oh, om;
+        if (!digits_match(p + 1, "##:##") || p[6])
+            return INT64_MIN;
         if (sscanf(p + 1, "%2d:%2d", &oh, &om) != 2 || oh > 23 || om > 59)
             return INT64_MIN;
         t += (*p == '+' ? -1 : 1) * (oh * 3600 + om * 60);
+    } else if ((*p != 'Z' && *p != 'z') || p[1]) {
+        return INT64_MIN;
     }
     if (sec == 60) {
         t++;

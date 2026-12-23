@@ -11,7 +11,7 @@ priv fn duration(text: Obj) -> i64 needs { H } fails { Obj } {
 }
 
 priv fn atom(s: Obj, lo: i64, hi: i64) -> i64 needs { H } fails { Obj } {
-    if (hi == 12 || hi == 7) && H.matches(s, c"[a-z]{3}") {
+    if (hi == 12 || hi == 7) && H.length(s) == 3 {
         let table = if hi == 12 { H.s(c"jan feb mar apr may jun jul aug sep oct nov dec") }
             else { H.s(c"sun mon tue wed thu fri sat") }
         let names = H.split(table, c" ")
@@ -22,6 +22,15 @@ priv fn atom(s: Obj, lo: i64, hi: i64) -> i64 needs { H } fails { Obj } {
 
 // Lists, ranges and steps are reduced to a single bitset per field.
 priv fn field(text: Obj, lo: i64, hi: i64) -> i64 needs { H } fails { Obj } {
+    // Most cron fields are either an asterisk or one unsigned integer.
+    if H.eq(text, c"*") {
+        let top = if hi == 7 { 6i64 } else { hi }
+        return H.mask(0, top + 1) - H.mask(0, lo)
+    }
+    let single = H.integer(text)
+    if single >= lo && single <= hi {
+        return H.mask(0, if hi == 7 && single == 7 { 0 } else { single })
+    }
     let values = H.split(text, c",")
     let mask: i64 = 0
     for i in 0..H.count(values) {
@@ -31,9 +40,12 @@ priv fn field(text: Obj, lo: i64, hi: i64) -> i64 needs { H } fails { Obj } {
         let range = H.split(H.at(item, 0), c"-")
         let star = H.eq(H.at(range, 0), c"*")
         let start = if star { lo } else { atom(H.at(range, 0), lo, hi)? }
+        // A bare weekday step runs through Saturday. In an explicit
+        // range, 7 remains available as the upper Sunday endpoint.
+        if hi == 7 && start == 7 && H.count(range) == 1 && H.count(item) == 2 { start = 0 }
         let end = if H.count(range) == 2 && !star { atom(H.at(range, 1), lo, hi)? }
             else if H.count(range) != 1 { fail H.s(c"Invalid range") }
-            else if star || H.count(item) == 2 { hi } else { start }
+            else if star || H.count(item) == 2 { if hi == 7 { 6i64 } else { hi } } else { start }
         if end < start { fail H.s(c"The range start must come first") }
         let j = start
         while j <= end {
@@ -45,18 +57,100 @@ priv fn field(text: Obj, lo: i64, hi: i64) -> i64 needs { H } fails { Obj } {
     mask
 }
 
-// Plans start with a zone and a period in seconds. 0 marks a startup job.
-// -1 marks a calendar job with five field masks followed by the day rule.
-priv fn plan(expr: Obj, tz: Obj) -> Obj needs { H } fails { Obj } {
+// Value representation for a compiled job. Only the zone owns an object.
+// A zero interval fires on startup, a negative one denotes a calendar.
+// Bits 0..6 of week select weekdays. Bit 7 selects the cron day OR rule.
+@derive(Copy) @repr(C)
+priv struct Plan {
+    zone: Obj, interval: i64,
+    minutes: u64 = 0, hours: u64 = 0, days: u64 = 0, months: u64 = 0, week: u64 = 0,
+}
+
+// Numeric expressions fit in a small value in most job documents. Parse
+// those bytes in place. The full grammar below handles names, lists,
+// presets, wider values and diagnostics for all rejected forms.
+@derive(Copy) @repr(C)
+priv struct Prefix { raw: [u8; 32] }
+
+priv const SPACE: u8 = 32
+priv const STAR: u8 = 42
+priv const DASH: u8 = 45
+priv const SLASH: u8 = 47
+
+@derive(Copy)
+priv struct Selection { bits: u64 = 0, pos: u64 = 0 }
+
+// One or two digits. The sentinel 100 sends wider fields to the full parser.
+@inline(always)
+@overflow(wrap)
+priv fn digits(text: Prefix, mut i: u64) -> u64 {
+    let v = text.raw[i].to_u64() - 48
+    if v >= 10 { return 100 }
+    i += 1
+    let b = text.raw[i].to_u64() - 48
+    if b >= 10 { return v }
+    i += 1
+    v * 10 + b
+}
+
+@overflow(wrap)
+priv fn numeric_field(text: Prefix, pos: u64, lo: u64, hi: u64) -> Selection {
+    let i = pos
+    let first = lo
+    let last = if hi == 7 { 6u64 } else { hi }
+    if text.raw[i] == STAR {
+        i += 1
+    } else {
+        first = digits(text, mut i)
+        if first < lo || first > hi { return Selection {} }
+        if text.raw[i] == DASH {
+            i += 1
+            last = digits(text, mut i)
+            if last > hi || last < first { return Selection {} }
+        } else if text.raw[i] != SLASH { last = first }
+        else if hi == 7 && first == 7 { first = 0 }
+    }
+    let bits = (2u64 << last) - (1u64 << first)
+    if text.raw[i] == SLASH {
+        i += 1
+        let step = digits(text, mut i)
+        if step == 0 || step == 100 { return Selection {} }
+        bits = 0
+        while first <= last {
+            bits |= 1u64 << first
+            first += step
+        }
+    }
+    if hi == 7 { bits = (bits & 127u64) | (bits >> 7u64) }
+    Selection { bits, pos: i }
+}
+
+priv fn numeric_plan(text: Prefix, zone: Obj) -> Option<Plan> {
+    let m = numeric_field(text, 0, 0, 59)
+    if m.bits == 0 || text.raw[m.pos] != SPACE { return .None }
+    let h = numeric_field(text, m.pos + 1, 0, 23)
+    if h.bits == 0 || text.raw[h.pos] != SPACE { return .None }
+    let d = numeric_field(text, h.pos + 1, 1, 31)
+    if d.bits == 0 || text.raw[d.pos] != SPACE { return .None }
+    let month = numeric_field(text, d.pos + 1, 1, 12)
+    if month.bits == 0 || text.raw[month.pos] != SPACE { return .None }
+    let w = numeric_field(text, month.pos + 1, 0, 7)
+    if w.bits == 0 || text.raw[w.pos] != 0 { return .None }
+    let either = text.raw[h.pos + 1] != STAR && text.raw[month.pos + 1] != STAR
+    // Let the full calendar validation handle potentially impossible dates.
+    if !either && d.bits.trailing_zeros() > 28 && month.bits != ALL_MONTHS { return .None }
+    .Some(Plan { zone, interval: -1, minutes: m.bits, hours: h.bits, days: d.bits,
+                  months: month.bits, week: w.bits | (if either { 128u64 } else { 0u64 }) })
+}
+
+priv fn compile_plan(expr: Obj, tz: Obj) -> Plan needs { H } fails { Obj } {
     let zone = H.zone(tz)
     if !has(zone) { fail fmt(c"Unknown time zone '%@'", tz) }
-    let p = H.arr()
-    H.add(p, zone)
+    if numeric_plan(H.prefix(expr), zone) is .Some(p) { return p }
     let s = H.trim(expr)
-    if H.eq(s, c"@reboot") { H.add(p, H.num(0)); return p }
+    if H.eq(s, c"@reboot") { return Plan { zone, interval: 0 } }
     if H.find(s, c"@every ") == 0 {
-        H.add(p, H.num(duration(H.trim(H.slice(s, 7, -1)))?))
-        return p
+        return Plan { zone, interval: duration(H.trim(H.slice(s, 7, -1)))? }
     }
     s = H.lower(s)
     if H.size(s) > 1024 { fail H.s(c"Schedule exceeds 1024 bytes") }
@@ -67,9 +161,8 @@ priv fn plan(expr: Obj, tz: Obj) -> Obj needs { H } fails { Obj } {
     if H.eq(s, c"@yearly") || H.eq(s, c"@annually") { s = H.s(c"0 0 1 1 *") }
     let parts = H.words(s)
     if H.count(parts) != 5 { fail H.s(c"Expected five cron fields or a preset") }
-    H.add(p, H.num(-1))
-    H.add(p, H.num(field(H.at(parts, 0), 0, 59)?))
-    H.add(p, H.num(field(H.at(parts, 1), 0, 23)?))
+    let minutes = field(H.at(parts, 0), 0, 59)?
+    let hours = field(H.at(parts, 1), 0, 23)?
     let days = field(H.at(parts, 2), 1, 31)?
     let months = field(H.at(parts, 3), 1, 12)?
     let any_day = H.find(H.at(parts, 2), c"*") != 0 && H.find(H.at(parts, 4), c"*") != 0
@@ -78,54 +171,147 @@ priv fn plan(expr: Obj, tz: Obj) -> Obj needs { H } fails { Obj } {
         for m in 1i64..13i64 {
             if !H.bit(months, m) { continue }
             let last: i64 = if m == 2 { 29 } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
-            for d in 1..last + 1 { if H.bit(days, d) { possible = true } }
+            if days.to_u64().trailing_zeros() <= last.to_u64() { possible = true }
         }
         if !possible { fail H.s(c"That date cannot occur in the selected months") }
     }
-    H.add(p, H.num(days))
-    H.add(p, H.num(months))
-    H.add(p, H.num(field(H.at(parts, 4), 0, 7)?))
-    H.add(p, H.flag(any_day))
+    let week = field(H.at(parts, 4), 0, 7)?.to_u64()
+    Plan { zone, interval: -1, minutes: minutes.to_u64(), hours: hours.to_u64(),
+           days: days.to_u64(), months: months.to_u64(), week: week | (if any_day { 128u64 } else { 0u64 }) }
+}
+
+priv fn plan(expr: Obj, tz: Obj) -> Plan needs { H } fails { Obj } {
+    let old = H.cached(expr, tz)
+    if old.interval != -2 { return old }
+    let p = compile_plan(expr, tz)?
+    H.remember(expr, tz, p)
     p
 }
 
-priv fn selected(p: Obj, i: i64, v: i64) -> bool needs { H } { H.bit(H.integer(H.at(p, i)), v) }
+priv const LAST_MINUTE: i64 = 153722867
+priv const ALL_DAYS: u64 = 0xfffffffe
+priv const ALL_MONTHS: u64 = 0x1ffe
 
-// Evaluate on the UTC timeline. Both instants of a repeated local minute
-// match and a nonexistent local minute never appears.
-priv fn advance(p: Obj, t: i64) -> i64 needs { H } {
-    // The host packs month, day, weekday, hour and minute in bases 32, 8, 24, 60.
-    let date = H.parts(H.at(p, 0), t)
-    let hour = date / 60 % 24
-    let day = selected(p, 4, date / 11520 % 32)
-    let week = selected(p, 6, date / 1440 % 8)
-    let match_day = if H.yes(H.at(p, 7)) { day || week } else { day && week }
-    if !match_day || !selected(p, 5, date / 368640) {
-        if hour < 17 { return (18 - hour) * 3600 }
-        return 3600 - date % 60 * 60
+// Dates in the supported epoch range can be shifted forward by a whole
+// number of weeks. This keeps day splitting and weekday arithmetic unsigned.
+priv const SHIFT: i64 = 107100
+
+@inline(always)
+@overflow(wrap)
+priv fn weekday(day: i64) -> u64 { (day + SHIFT + 4).to_u64() % 7u64 }
+
+@overflow(wrap)
+priv fn next_day(p: Plan, day: i64) -> i64 {
+    let weekdays = p.week & 127u64
+    let either = p.week > 127u64
+    if p.months == ALL_MONTHS && p.days == ALL_DAYS {
+        if either || weekdays == 127u64 { return day }
+        let bits = (weekdays | (weekdays << 7u64)) >> weekday(day)
+        return day + bits.trailing_zeros().to_i64()
     }
-    if selected(p, 2, date % 60) && selected(p, 3, hour) { return 0 }
-    60
+    if day < -SHIFT || day > SHIFT { return SHIFT }
+    let date = std.time.civil_from_days(day)
+    let year = date.year
+    let month = date.month.to_u64()
+    let d = date.day.to_u64()
+    let first = day - d.to_i64() + 1
+    // Search only eligible months. For a fixed month a seven-bit weekday
+    // mask repeats every week. Bit 1 denotes the first day of that month.
+    while year <= 2262 {
+        let remaining = p.months >> month
+        if remaining == 0 || (remaining & 1u64) == 0 {
+            if remaining == 0 {
+                year += 1
+                month = p.months.trailing_zeros()
+            } else { month += remaining.trailing_zeros() }
+            d = 1
+            first = std.time.days_from_civil(std.time.Date {
+                year, month: std.time.Month(month.to_u8()), day: std.time.Day(1),
+            })
+        }
+        let last: u64 = if month == 2 { if std.time.is_leap(year) { 29u64 } else { 28u64 } }
+            else { 30u64 | (month ^ (month >> 3u64)) }
+        let bits = p.days
+        if weekdays != 127u64 || either {
+            let w = ((weekdays | (weekdays << 7u64)) >> weekday(first)) & 127u64
+            let pattern = w * 0x20408102u64
+            bits = if either { bits | pattern } else { bits & pattern }
+        }
+        let eligible = bits >> d
+        if eligible != 0 {
+            let found = d + eligible.trailing_zeros()
+            if found <= last { return first + found.to_i64() - 1 }
+        }
+        first += last.to_i64()
+        month += 1
+        d = 1
+    }
+    LAST_MINUTE / 1440 + 2
 }
 
-priv fn next_slot(p: Obj, after: i64) -> i64 needs { H } fails { Obj } {
-    let interval = H.integer(H.at(p, 1))
-    if interval == 0 { return 0 }
-    let width = if interval > 0 { interval } else { 60 }
-    let t = after - ((after % width + width) % width) + width
-    if interval > 0 && t <= 9223372036 { return t }
-    while interval < 0 && t <= 9223372036 && t < after + 9 * 366 * 86400 {
-        let delta = advance(p, t)
-        if delta == 0 { return t }
-        t += delta
+@overflow(wrap)
+priv fn next_local(p: Plan, from: i64) -> i64 {
+    let value = (from + SHIFT * 1440).to_u64()
+    let day = (value / 1440u64).to_i64() - SHIFT
+    let within = value % 1440u64
+    let hour = within / 60u64
+    let minute = within % 60u64
+    let hours = p.hours >> hour
+    let minutes = p.minutes >> minute
+    let day_start = day * 1440
+    let candidate = from
+    if (hours & 1u64) != 0 && minutes != 0 {
+        candidate += minutes.trailing_zeros().to_i64()
+    } else if (hours >> 1u64) != 0 {
+        let later = hour + 1 + (hours >> 1u64).trailing_zeros()
+        candidate = day_start + (later * 60 + p.minutes.trailing_zeros()).to_i64()
+    } else {
+        day += 1
+        candidate = day * 1440 + (p.hours.trailing_zeros() * 60 + p.minutes.trailing_zeros()).to_i64()
+    }
+    let match_date = next_day(p, day)
+    if match_date == day { return candidate }
+    match_date * 1440 + (p.hours.trailing_zeros() * 60 + p.minutes.trailing_zeros()).to_i64()
+}
+
+@overflow(wrap)
+priv fn next_slot(p: Plan, after: i64) -> i64 needs { H } fails { Obj } {
+    if p.interval == 0 { return 0 }
+    if p.interval > 0 {
+        let t = after - std.i64.rem_floor(after, p.interval) + p.interval
+        if t <= 9223372036 { return t }
+    } else {
+        let t = std.i64.div_floor(after, 60) + 1
+        while t <= LAST_MINUTE {
+            let span = H.span(p.zone, t)
+            let offset = (span & 4095) - 1440
+            let end = span >> 12i64
+            let found = next_local(p, t + offset) - offset
+            // Never jump past an offset change. Restart at its first UTC
+            // minute to skip a gap and to visit each side of a fold.
+            if found < end {
+                if found <= LAST_MINUTE { return found * 60 }
+                break
+            }
+            t = end
+        }
     }
     fail H.s(c"No further occurrence")
 }
 
-priv fn due(p: Obj, previous: i64, now: i64, startup: bool) -> bool needs { H } {
-    let interval = H.integer(H.at(p, 1))
-    if interval == 0 { return startup }
-    let width = if interval > 0 { interval } else { 60 }
-    let slot = now - now % width
-    slot > previous && now - slot < 60 && (interval > 0 || advance(p, slot) == 0)
+@overflow(wrap)
+priv fn due(p: Plan, previous: i64, now: i64, startup: bool) -> bool needs { H } {
+    if p.interval == 0 { return startup }
+    if p.interval > 0 {
+        let slot = now - std.i64.rem_floor(now, p.interval)
+        return slot > previous && now - slot < 60
+    }
+    let t = std.i64.div_floor(now, 60)
+    if t * 60 <= previous { return false }
+    let local = t + (H.span(p.zone, t) & 4095) - 1440
+    let value = (local + SHIFT * 1440).to_u64()
+    if ((p.minutes >> (value % 60u64)) & 1u64) == 0 ||
+        ((p.hours >> ((value / 60u64) % 24u64)) & 1u64) == 0 { return false }
+    let day = (value / 1440u64).to_i64() - SHIFT
+    next_day(p, day) == day
 }
