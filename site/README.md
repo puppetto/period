@@ -1,6 +1,6 @@
 # Period website
 
-[View the site](https://period-cli.pages.dev) or run these commands in this directory with Node.js 24 and npm.
+[View the site](https://puppetto.com/period) or run these commands in this directory with Node.js 24 and npm.
 
 ```sh
 npm ci
@@ -11,8 +11,24 @@ npm run dev
 After building the CLI, run `PERIOD_BIN="$PWD/../period" npm test` to compare
 the browser's three example schedules against `period next`. The preview is in
 UTC and executes no user commands. To serve the production build locally,
-run `npm run build` and `npm run preview`. Publish only `dist/` as static files.
-The current deployment uses Cloudflare Pages direct upload.
+run `npm run build` and `npm run preview`. The default build serves Cloudflare Pages at the root. The canonical site
+uses the same source and data under `https://puppetto.com/period`.
+
+## Benchmarks and publishing
+
+The interactive comparison and detailed report use `measurements.json`.
+The [0.2.1 benchmark kit](https://github.com/puppetto/period/releases/download/v0.2.1/period-benchmarks.zip)
+contains the source, raw trials and summary tables for that snapshot.
+The headline measures one in-memory pass over distinct schedules. It excludes
+job execution. Keep the page, chart checks, metadata and 1200 × 630 card
+in sync when changing the reference run.
+
+Use `npm run build:puppetto` for the same-origin Puppetto copy. Publish
+`index.html`, `benchmarks.html`, `art/`, `assets/`, `mark.svg`, `notices.txt`
+and the social card under `/assets/period/`. Route `/period` and
+`/period/benchmarks` to the respective HTML files. Keep the built asset
+paths intact. Use `npm run build` again before deploying `dist/` to the
+root of the Cloudflare Pages mirror.
 
 ## Artwork
 

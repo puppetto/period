@@ -5,13 +5,13 @@ A per-user cron scheduler and CLI in [Blood](https://blood-lang.org/). The singl
 It leaves your system crontab alone. Jobs stay local by default. Optional
 [cloud storage](cloud/README.md) lets several clients manage one schedule.
 
-[Website](https://period-cli.pages.dev) · [Download for Apple silicon](https://github.com/puppetto/period/releases/download/v0.2.1/period-macos-arm64.tar.gz) · [Release checksums](https://github.com/puppetto/period/releases/tag/v0.2.1) · [Benchmarks](https://period-cli.pages.dev/benchmarks) · [MIT license](LICENSE)
+[Website](https://puppetto.com/period) · [Download for Apple silicon](https://github.com/puppetto/period/releases/download/v0.2.1/period-macos-arm64.tar.gz) · [Release checksums](https://github.com/puppetto/period/releases/tag/v0.2.1) · [Benchmarks](https://puppetto.com/period/benchmarks) · [MIT license](LICENSE)
 
 The release archive contains an ad hoc signed executable for Apple silicon
 on macOS 15 or later. It has no Apple notarization. If macOS blocks the
 download, follow the source build instructions below.
 
-[![The Period website with a glass hourglass above a red stain on linen](site/public/preview.jpg)](https://period-cli.pages.dev)
+[![Period found the next runs for 10,000 precompiled schedules in 105 microseconds on an Apple M4 Max](site/public/preview.jpg)](https://puppetto.com/period)
 
 ## Try it
 

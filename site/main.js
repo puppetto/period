@@ -1,3 +1,4 @@
+import './compare.js'
 import { gsap } from 'gsap'
 import download from '@phosphor-icons/core/regular/download-simple.svg?raw'
 import upRight from '@phosphor-icons/core/regular/arrow-up-right.svg?raw'
@@ -112,7 +113,7 @@ for (let i=0; i<=60; i++) {
 
 function loadLoop() {
   if (frames.length) return
-  const folder = compact.matches ? '/art/small/' : '/art/'
+  const folder = import.meta.env.BASE_URL + (compact.matches ? 'art/small/' : 'art/')
   const loading = Array.from({length:30}, (_,i) => {
     const frame = new Image()
     frame.src = `${folder}${pad(i)}.webp`
