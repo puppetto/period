@@ -11,6 +11,8 @@ The release archive contains an ad hoc signed executable for Apple silicon
 on macOS 15 or later. It has no Apple notarization. If macOS blocks the
 download, follow the source build instructions below.
 
+[![The Period website with a glass hourglass above a red stain on linen](site/public/preview.jpg)](https://period-cli.pages.dev)
+
 ## Try it
 
 ```sh
@@ -230,3 +232,10 @@ systemctl --user enable --now period.service
 ```
 
 To disable it, run `systemctl --user disable --now period.service`.
+
+## Website
+
+The [website source and artwork](site/) include an interactive clock, a fabric
+simulation and scripts to render the hourglass. Run the site locally with
+`cd site && npm ci && npm run dev`. The website dependencies and artwork are
+separate from the scheduler and its release archive.

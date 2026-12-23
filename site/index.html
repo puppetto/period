@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Period — Open source cron scheduler in Blood</title>
+  <meta name="description" content="Schedule shell commands, preview upcoming runs and inspect local logs. Period is open source, written in Blood and under 100 KB on Apple silicon.">
+  <meta name="theme-color" content="#f8f7f4">
+  <meta property="og:title" content="Period — A tiny cron scheduler written in Blood">
+  <meta property="og:description" content="Run shell commands on a schedule. Preview runs in any time zone. A single 93,784-byte binary on Apple silicon.">
+  <meta property="og:image" content="https://period-cli.pages.dev/preview.jpg">
+  <meta property="og:url" content="https://period-cli.pages.dev/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://period-cli.pages.dev/">
+  <link rel="icon" type="image/svg+xml" href="/mark.svg">
+  <link rel="preload" href="/art/24.webp" as="image" fetchpriority="high">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip">Skip to content</a>
+  <header>
+    <a href="#overview" class="brand"><img src="/mark.svg" alt="" width="27" height="32">Period</a>
+    <nav aria-label="Main" id="navigation">
+      <a href="#overview" aria-current="location">Overview</a>
+      <a href="#timing">Timing</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a href="https://github.com/puppetto/period" class="github" aria-label="Period on GitHub">
+      <i data-icon="github"></i><span>GitHub</span><i data-icon="upRight"></i>
+    </a>
+    <button id="menu" aria-label="Menu" aria-controls="navigation" aria-expanded="false"><span></span><span></span></button>
+  </header>
+  <main id="main">
+    <div id="overview">
+      <div id="scene" aria-hidden="true">
+        <div id="sheet">
+          <img id="linen" fetchpriority="high" src="/art/linen.webp" alt="">
+          <canvas id="fluid"></canvas>
+          <canvas id="weave"></canvas>
+        </div>
+        <div id="placement">
+          <div id="vessel">
+            <div id="shadow"></div>
+            <img src="/art/24.webp" id="glass" width="1129" height="1360" alt="" fetchpriority="high" draggable="false">
+          </div>
+        </div>
+      </div>
+      <section class="hero" aria-label="Period cron scheduler">
+        <div class="intro">
+          <a class="eyebrow release" href="https://github.com/puppetto/period/releases/tag/v0.2.0">
+            <span class="live-dot"></span>v0.2.0 <span class="slash">/</span> Open source
+          </a>
+          <h1>Period<span>.</span></h1>
+          <p>A tiny cron scheduler <br>written in <a href="https://blood-lang.org/">Blood</a>.</p>
+          <div class="cta">
+            <a class="download" href="https://github.com/puppetto/period/releases/download/v0.2.0/period-macos-arm64.tar.gz">
+              <i data-icon="download"></i>Download for Mac
+            </a>
+            <div class="spec"><b>93,784 bytes</b><span>Apple silicon · macOS 15+</span></div>
+          </div>
+        </div>
+        <div class="scale" aria-hidden="true">
+          <div id="ticks"></div><div id="needle"></div>
+        </div>
+        <div class="hero-base">
+          <a class="explore" href="#rhythm"><span class="circle"><i data-icon="down"></i></span>Scroll to explore</a>
+          <div class="clock"><span id="digital"></span><span>UTC</span></div>
+        </div>
+      </section>
+      <section id="rhythm" aria-labelledby="story">
+        <div>
+          <h2 id="story">Set the rhythm.<br>See what <br>runs next.</h2>
+          <p>Give Period a command and a schedule. Preview the next runs, then check the output of each attempt from your terminal.</p>
+          <a class="text-link" href="#timing">Try a schedule <i data-icon="down"></i></a>
+        </div>
+      </section>
+      <button id="motion" class="circle" aria-label="Pause animation" title="Pause animation" hidden></button>
+    </div>
+
+    <section id="timing" class="section" aria-labelledby="time-title">
+      <div class="layout timing">
+        <div id="watch" aria-hidden="true">
+          <svg viewBox="-260 -260 520 520" fill="none">
+            <circle r="228" stroke="#484644" stroke-width=".7"/>
+            <circle r="167" stroke="#484644" stroke-width=".7"/>
+            <g id="dial"></g>
+            <circle id="orbit" r="228" stroke="#ff4447" stroke-width="2.5" transform="rotate(-90)" pathLength="1"/>
+            <g id="hand"><path d="M0 -155V-245" stroke="#ff4447" stroke-width="1.5"/><circle cy="-228" r="4.5" fill="#ff4447"/></g>
+            <g id="slots"></g>
+            <text id="remaining" y="13">00:00:00</text>
+            <text class="face-label" y="43">UNTIL NEXT RUN</text>
+          </svg>
+        </div>
+        <div class="try reveal">
+          <p class="eyebrow"><span class="live-dot"></span> Live preview · UTC</p>
+          <h2 id="time-title">When will <br>it run?</h2>
+          <div class="switcher" role="group" aria-label="Schedule">
+            <button aria-pressed="true" data-rule="quarter">Every 15 min</button>
+            <button aria-pressed="false" data-rule="hour">Hourly</button>
+            <button aria-pressed="false" data-rule="weekday">Weekdays at 9</button>
+          </div>
+          <div class="snippet"><code id="rule">period next '*/15 * * * *' --tz UTC --count 3</code><button data-copy="rule" aria-label="Copy preview command"></button></div>
+          <ol id="runs" aria-label="Next three scheduled runs in UTC"></ol>
+          <noscript><p>Run the command in your terminal to see the next three times in UTC.</p></noscript>
+        </div>
+      </div>
+    </section>
+    <section id="install" class="section" aria-labelledby="install-title">
+      <div class="layout guide">
+        <div class="reveal">
+          <p class="eyebrow">Getting started</p>
+          <h2 id="install-title">Your first <br>job<span>.</span></h2>
+          <p class="body">Run a command every ten seconds, watch the results, then remove the job when you’re done.</p>
+          <a class="text-link" href="https://github.com/puppetto/period#everyday-commands">Command reference <i data-icon="upRight"></i></a>
+        </div>
+        <div class="steps">
+          <h3><span>01</span>Install Period</h3>
+          <div role="group" class="switcher" aria-label="Installation method">
+            <button aria-pressed="true" data-method="binary">Mac download</button>
+            <button aria-pressed="false" data-method="source">Build from source</button>
+          </div>
+          <p id="binary">On Apple silicon with macOS 15+, download the <a href="https://github.com/puppetto/period/releases/download/v0.2.0/period-macos-arm64.tar.gz">archive</a> and <a href="https://github.com/puppetto/period/releases/download/v0.2.0/SHA256SUMS">checksums</a> into the same folder. Run these commands there. The binary is ad hoc signed. If macOS blocks it, build from source.</p>
+          <p id="source" hidden>Install <a href="https://github.com/anomalyco/blood/tree/v0.0.19#get-started">Blood 0.0.19</a> and Clang 16 or newer. On Apple silicon, Homebrew LLVM enables the compact build. Other platforms use the larger portable build.</p>
+          <div class="snippet"><pre id="setup">shasum -a 256 -c SHA256SUMS &amp;&amp;
+tar -xzf period-macos-arm64.tar.gz &amp;&amp;
+mkdir -p "$HOME/.local/bin" &amp;&amp;
+install -m 755 period "$HOME/.local/bin/period"
+export PATH="$HOME/.local/bin:$PATH"
+period --version</pre><button data-copy="setup" aria-label="Copy installation commands"></button></div>
+          <h3><span>02</span>Schedule and start</h3>
+          <div class="snippet"><pre id="start">period add hello '@every 10s' 'echo Hello'
+period next hello --count 3
+period start</pre><button data-copy="start" aria-label="Copy scheduling commands"></button></div>
+          <h3><span>03</span>Read the output and clean up</h3>
+          <p>Wait ten seconds before checking the log. Removing the job leaves the scheduler running for your other jobs.</p>
+          <div class="snippet"><pre id="logs">period logs hello
+period remove hello</pre><button data-copy="logs" aria-label="Copy log and cleanup commands"></button></div>
+        </div>
+      </div>
+    </section>
+    <section id="faq" class="section" aria-labelledby="faq-title">
+      <div class="layout guide">
+        <h2 id="faq-title" class="reveal">FAQ<span>.</span></h2>
+        <div class="questions">
+          <details><summary>Does Period replace my crontab?</summary>
+            <p>Period runs its own schedule under your user account. To import a copy of your jobs, run <code>crontab -l | period import --crontab -</code>. Imported jobs start paused so you can review them and avoid running duplicates.</p>
+          </details>
+          <details><summary>Which schedules can I use?</summary>
+            <p>Use five-field cron expressions, named schedules like <code>@daily</code> and <code>@reboot</code>, or intervals like <code>@every 30s</code>. Calendar jobs use local time unless you set <code>--tz</code>. Period skips nonexistent local times in spring and runs both occurrences of a repeated time in autumn.</p>
+          </details>
+          <details><summary>What if a job fails or runs too long?</summary>
+            <p>Set a deadline and retry count with <code>period edit hello --timeout 2m --retries 2</code>. Period skips overlaps of the same job. You can stop an active run with <code>period cancel hello</code>. The latest 100 attempts stay in local history.</p>
+          </details>
+          <details><summary>Can I share a schedule across machines?</summary>
+            <p>By default, Period saves everything in <code>~/.period</code>. An optional <a href="https://github.com/puppetto/period/blob/main/cloud/README.md">Cloudflare Worker</a> can store schedules in Durable Objects or R2 and cache reads with either provider or Workers KV. Use one active scheduler per shared job set. Logs stay on the machine running the job.</p>
+          </details>
+          <details><summary>Can Period start when I sign in?</summary>
+            <p>Yes. Run <code>period unit</code> for a launchd or systemd definition and follow the <a href="https://github.com/puppetto/period#optional-login-service">login service instructions</a>. Period skips runs missed while the scheduler is stopped.</p>
+          </details>
+          <details><summary>How small is the executable?</summary>
+            <p>The v0.2.0 executable is 93,784 bytes on Apple silicon with macOS 15 or later. The compact build uses Blood and a native Objective-C bridge to system libraries. It needs no separate runtime. The larger portable build has the same commands. Testing so far covers Apple silicon.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a href="#overview" class="brand"><img src="/mark.svg" alt="" width="27" height="32">Period</a>
+    <div><a href="https://github.com/puppetto/period">GitHub</a><a href="https://github.com/puppetto/period/blob/main/LICENSE">MIT license</a><button data-dialog="privacy">Privacy</button><button data-dialog="terms">Terms</button></div>
+    <a class="circle" href="#overview" aria-label="Back to top"><i data-icon="up"></i></a>
+  </footer>
+  <dialog id="privacy">
+    <h3>Privacy</h3>
+    <p>This page calculates schedules and renders the fabric in your browser. It uses no analytics or tracking cookies. Cloudflare serves the site. Downloads and repository links go to GitHub.</p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+  <dialog id="terms">
+    <h3>Terms</h3>
+    <p>Period is open source under the <a href="https://github.com/puppetto/period/blob/main/LICENSE">MIT license</a> and provided without warranty. Only run jobs from sources you trust. The website uses <a href="/notices.txt">third-party fonts, icons and animation software</a>.</p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+  <div role="status" class="sr" id="status"></div>
+</body>
+</html>
